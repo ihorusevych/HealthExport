@@ -104,7 +104,6 @@ extension HealthKitManager {
     func requestWorkoutReadAuthorization() async {
         guard hasRequiredUsageDescription() else {
             workoutLastErrorMessage = "Missing NSHealthShareUsageDescription in Info.plist. Add: \"This app reads sleep, workout, heart rate, and fitness data from Apple Health to export it for my personal Health OS.\""
-            workoutLastError = nil
             workoutAuthorizationState = .denied
             Self.logger.error("Aborting workout authorization request: NSHealthShareUsageDescription missing in Info.plist")
             return
@@ -112,7 +111,6 @@ extension HealthKitManager {
 
         guard let healthStore else {
             workoutLastErrorMessage = "Health data is unavailable on this device."
-            workoutLastError = nil
             workoutAuthorizationState = .unavailable
             return
         }
@@ -120,12 +118,10 @@ extension HealthKitManager {
         do {
             try await healthStore.requestAuthorization(toShare: [], read: Self.workoutReadTypes)
             workoutAuthorizationState = .authorized
-            workoutLastError = nil
             workoutLastErrorMessage = nil
             await refreshWorkoutEarliestAuthorizedSampleDate()
         } catch {
             Self.logger.error("Workout authorization error: \(Self.errorDetails(error), privacy: .public)")
-            workoutLastError = error
             workoutAuthorizationState = .denied
             workoutEarliestAuthorizedSampleDate = nil
 
@@ -160,18 +156,16 @@ extension HealthKitManager {
     /// recovery, readiness baselines, and optional GPS routes for the last `rangeDays` days.
     func loadWorkouts(
         rangeDays: Int,
-        includeTimeSeries: Bool,
         includeRoutePoints: Bool
-    ) async -> WorkoutLoadBundle {
+    ) async -> WorkoutLoadBundle? {
         let days = max(1, rangeDays)
         let now = Date()
-        Self.logger.info("Loading workouts for last \(days) day(s) (timeSeries=\(includeTimeSeries), routes=\(includeRoutePoints))")
-        workoutLastError = nil
+        Self.logger.info("Loading workouts for last \(days) day(s) (routes=\(includeRoutePoints))")
         workoutLastErrorMessage = nil
 
         guard let healthStore else {
             workoutLastErrorMessage = "Health data is unavailable on this device."
-            return WorkoutLoadBundle(loadedRangeDays: days, loadedAt: now)
+            return nil
         }
 
         let startDate = Calendar.current.date(byAdding: .day, value: -days, to: now)
@@ -188,9 +182,8 @@ extension HealthKitManager {
             hkWorkouts = try await workoutDescriptor.result(for: healthStore)
         } catch {
             Self.logger.error("Workout query error: \(Self.errorDetails(error), privacy: .public)")
-            workoutLastError = error
             workoutLastErrorMessage = error.localizedDescription
-            return WorkoutLoadBundle(loadedRangeDays: days, loadedAt: now)
+            return nil
         }
 
         await refreshWorkoutEarliestAuthorizedSampleDate()
@@ -228,7 +221,6 @@ extension HealthKitManager {
                 from: workout,
                 in: healthStore,
                 effort: effort,
-                includeTimeSeries: includeTimeSeries,
                 includeRoutePoints: includeRoutePoints
             )
             rawWorkouts.append(rawWorkout)
@@ -259,7 +251,6 @@ extension HealthKitManager {
         from workout: HKWorkout,
         in healthStore: HKHealthStore,
         effort: EffortScorePair?,
-        includeTimeSeries: Bool,
         includeRoutePoints: Bool
     ) async -> RawWorkoutSample {
         let activityTypeName = WorkoutActivityTypeMapper.name(for: workout.workoutActivityType)
@@ -292,8 +283,11 @@ extension HealthKitManager {
         let kcalUnit = HKUnit.kilocalorie()
         let metsUnit = HKUnit.kilocalorie().unitDivided(by: HKUnit.gramUnit(with: .kilo).unitMultiplied(by: .hour()))
 
+        // Workouts created with the legacy initializers can have totals without builder statistics.
         let distanceMeters = extractDistanceMeters(from: stats, activityType: workout.workoutActivityType)
+            ?? safeDoubleValue(from: workout.totalDistance, unit: meterUnit)
         let activeEnergyKcal = sumDouble(from: stats, identifier: .activeEnergyBurned, unit: kcalUnit)
+            ?? safeDoubleValue(from: workout.totalEnergyBurned, unit: kcalUnit)
         let basalEnergyKcal = sumDouble(from: stats, identifier: .basalEnergyBurned, unit: kcalUnit)
 
         let avgHR = averageDouble(from: stats, identifier: .heartRate, unit: bpmUnit)
@@ -490,19 +484,15 @@ extension HealthKitManager {
     @available(iOS 27.0, *)
     private func convertNativeHeartRateZoneGroup(_ zoneGroup: HKWorkoutZoneGroup) -> RawWorkoutZoneGroup? {
         let bpmUnit = HKUnit.count().unitDivided(by: .minute())
-        let zones: [RawWorkoutZone] = zoneGroup.zoneDurations
-            .sorted { $0.zone.index < $1.zone.index }
-            .map { zoneDuration in
-                let zone = zoneDuration.zone
-                let minBPM = safeDoubleValue(from: zone.minimum, unit: bpmUnit)
-                let maxBPM = safeDoubleValue(from: zone.maximum, unit: bpmUnit)
-                return RawWorkoutZone(
-                    zone: zone.index + 1,
-                    minBPM: minBPM,
-                    maxBPM: maxBPM,
-                    durationSeconds: max(0, zoneDuration.duration)
-                )
-            }
+        let durations = Dictionary(uniqueKeysWithValues: zoneGroup.zoneDurations.map { ($0.zone.index, $0.duration) })
+        let zones = zoneGroup.configuration.zones.enumerated().map { index, zone in
+            RawWorkoutZone(
+                zone: index + 1,
+                minBPM: safeDoubleValue(from: zone.minimum, unit: bpmUnit),
+                maxBPM: safeDoubleValue(from: zone.maximum, unit: bpmUnit),
+                durationSeconds: max(0, durations[zone.index, default: 0])
+            )
+        }
         guard zones.isEmpty == false else { return nil }
         return RawWorkoutZoneGroup(source: "apple_native", zones: zones)
     }
@@ -516,11 +506,10 @@ extension HealthKitManager {
                     return nil
                 }
                 let bpmUnit = HKUnit.count().unitDivided(by: .minute())
-                let zones = config.zones
-                    .sorted { $0.index < $1.index }
-                    .map { zone in
+                let zones = config.zones.enumerated()
+                    .map { index, zone in
                         RawWorkoutZone(
-                            zone: zone.index + 1,
+                            zone: index + 1,
                             minBPM: safeDoubleValue(from: zone.minimum, unit: bpmUnit),
                             maxBPM: safeDoubleValue(from: zone.maximum, unit: bpmUnit),
                             durationSeconds: 0
@@ -543,28 +532,12 @@ extension HealthKitManager {
         in healthStore: HKHealthStore
     ) async -> [RawHeartRatePoint] {
         let bpmUnit = HKUnit.count().unitDivided(by: .minute())
-        let associatedSamples = await queryQuantitySamples(
-            identifier: .heartRate,
-            predicate: HKQuery.predicateForObjects(from: workout),
+        let samples = await fetchWorkoutSeriesSamples(
+            identifiers: [.heartRate],
+            fallbackIdentifier: .heartRate,
+            for: workout,
             in: healthStore
         )
-
-        let samples: [HKQuantitySample]
-        if associatedSamples.isEmpty == false {
-            samples = associatedSamples
-        } else {
-            // Fallback to the workout's date window for third-party workout writers that omit object associations.
-            let datePredicate = HKQuery.predicateForSamples(
-                withStart: workout.startDate,
-                end: workout.endDate,
-                options: []
-            )
-            samples = await queryQuantitySamples(
-                identifier: .heartRate,
-                predicate: datePredicate,
-                in: healthStore
-            )
-        }
 
         return samples.compactMap { sample in
             let bpm = sample.quantity.doubleValue(for: bpmUnit)
@@ -578,37 +551,14 @@ extension HealthKitManager {
         in healthStore: HKHealthStore
     ) async -> [RawSpeedPoint] {
         let speedUnit = HKUnit.meter().unitDivided(by: .second())
-        let identifiers: [HKQuantityTypeIdentifier] = workout.workoutActivityType == .cycling
-            ? [.cyclingSpeed, .runningSpeed]
-            : [.runningSpeed, .cyclingSpeed]
-
-        for identifier in identifiers {
-            var samples = await queryQuantitySamples(
-                identifier: identifier,
-                predicate: HKQuery.predicateForObjects(from: workout),
-                in: healthStore
-            )
-            if samples.isEmpty {
-                let datePredicate = HKQuery.predicateForSamples(
-                    withStart: workout.startDate,
-                    end: workout.endDate,
-                    options: []
-                )
-                samples = await queryQuantitySamples(
-                    identifier: identifier,
-                    predicate: datePredicate,
-                    in: healthStore
-                )
-            }
-            if samples.isEmpty == false {
-                return samples.compactMap { sample in
-                    let speed = sample.quantity.doubleValue(for: speedUnit)
-                    guard speed.isFinite, speed >= 0 else { return nil }
-                    return RawSpeedPoint(timestamp: sample.startDate, speedMetersPerSecond: speed)
-                }
-            }
+        let samples = await fetchWorkoutDynamicsSamples(
+            running: .runningSpeed, cycling: .cyclingSpeed, for: workout, in: healthStore
+        )
+        return samples.compactMap { sample in
+            let speed = sample.quantity.doubleValue(for: speedUnit)
+            guard speed.isFinite, speed >= 0 else { return nil }
+            return RawSpeedPoint(timestamp: sample.startDate, speedMetersPerSecond: speed)
         }
-        return []
     }
 
     private func fetchPowerSeries(
@@ -616,37 +566,69 @@ extension HealthKitManager {
         in healthStore: HKHealthStore
     ) async -> [RawPowerPoint] {
         let wattUnit = HKUnit.watt()
-        let identifiers: [HKQuantityTypeIdentifier] = workout.workoutActivityType == .cycling
-            ? [.cyclingPower, .runningPower]
-            : [.runningPower, .cyclingPower]
-
-        for identifier in identifiers {
-            var samples = await queryQuantitySamples(
-                identifier: identifier,
-                predicate: HKQuery.predicateForObjects(from: workout),
-                in: healthStore
-            )
-            if samples.isEmpty {
-                let datePredicate = HKQuery.predicateForSamples(
-                    withStart: workout.startDate,
-                    end: workout.endDate,
-                    options: []
-                )
-                samples = await queryQuantitySamples(
-                    identifier: identifier,
-                    predicate: datePredicate,
-                    in: healthStore
-                )
-            }
-            if samples.isEmpty == false {
-                return samples.compactMap { sample in
-                    let watts = sample.quantity.doubleValue(for: wattUnit)
-                    guard watts.isFinite, watts >= 0 else { return nil }
-                    return RawPowerPoint(timestamp: sample.startDate, watts: watts)
-                }
-            }
+        let samples = await fetchWorkoutDynamicsSamples(
+            running: .runningPower, cycling: .cyclingPower, for: workout, in: healthStore
+        )
+        return samples.compactMap { sample in
+            let watts = sample.quantity.doubleValue(for: wattUnit)
+            guard watts.isFinite, watts >= 0 else { return nil }
+            return RawPowerPoint(timestamp: sample.startDate, watts: watts)
         }
-        return []
+    }
+
+    private func fetchWorkoutDynamicsSamples(
+        running: HKQuantityTypeIdentifier,
+        cycling: HKQuantityTypeIdentifier,
+        for workout: HKWorkout,
+        in healthStore: HKHealthStore
+    ) async -> [HKQuantitySample] {
+        let identifiers: [HKQuantityTypeIdentifier]
+        let fallback: HKQuantityTypeIdentifier?
+        switch workout.workoutActivityType {
+        case .running:
+            identifiers = [running]
+            fallback = running
+        case .cycling, .handCycling:
+            identifiers = [cycling]
+            fallback = cycling
+        default:
+            identifiers = [running, cycling]
+            fallback = nil
+        }
+        return await fetchWorkoutSeriesSamples(
+            identifiers: identifiers, fallbackIdentifier: fallback, for: workout, in: healthStore
+        )
+    }
+
+    private func fetchWorkoutSeriesSamples(
+        identifiers: [HKQuantityTypeIdentifier],
+        fallbackIdentifier: HKQuantityTypeIdentifier?,
+        for workout: HKWorkout,
+        in healthStore: HKHealthStore
+    ) async -> [HKQuantitySample] {
+        let window = HKQuery.predicateForSamples(
+            withStart: workout.startDate, end: workout.endDate, options: [.strictStartDate]
+        )
+        let associatedPredicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
+            HKQuery.predicateForObjects(from: workout),
+            window
+        ])
+        for identifier in identifiers {
+            let samples = await queryQuantitySamples(
+                identifier: identifier, predicate: associatedPredicate, in: healthStore
+            )
+            if !samples.isEmpty { return samples }
+        }
+
+        guard let fallbackIdentifier else { return [] }
+        // Some workout writers save samples independently. Keep the fallback within the same source.
+        let sourcePredicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
+            HKQuery.predicateForObjects(from: workout.sourceRevision.source),
+            window
+        ])
+        return await queryQuantitySamples(
+            identifier: fallbackIdentifier, predicate: sourcePredicate, in: healthStore
+        )
     }
 
     private func fetchHeartRateRecoveryOneMinute(
@@ -654,20 +636,32 @@ extension HealthKitManager {
         in healthStore: HKHealthStore
     ) async -> Double? {
         let bpmUnit = HKUnit.count().unitDivided(by: .minute())
-        let windowEnd = workout.endDate.addingTimeInterval(15 * 60)
-        let predicate = HKQuery.predicateForSamples(
-            withStart: workout.endDate,
-            end: windowEnd,
-            options: []
+        let associated = await queryQuantitySamples(
+            identifier: .heartRateRecoveryOneMinute,
+            predicate: HKQuery.predicateForObjects(from: workout),
+            in: healthStore
         )
+        if let value = safeDoubleValue(from: associated.last?.quantity, unit: bpmUnit) {
+            return value
+        }
+
+        let windowEnd = workout.endDate.addingTimeInterval(15 * 60)
+        let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
+            HKQuery.predicateForObjects(from: workout.sourceRevision.source),
+            HKQuery.predicateForSamples(withStart: workout.endDate, end: windowEnd, options: [.strictStartDate])
+        ])
         let samples = await queryQuantitySamples(
             identifier: .heartRateRecoveryOneMinute,
             predicate: predicate,
             in: healthStore
         )
-        guard let first = samples.first else { return nil }
-        let value = first.quantity.doubleValue(for: bpmUnit)
-        return value.isFinite ? value : nil
+        let matchingSample = samples.first { sample in
+            let activityType = sample.metadata?[HKMetadataKeyHeartRateRecoveryActivityType] as? NSNumber
+            let duration = quantityDouble(from: sample.metadata, key: HKMetadataKeyHeartRateRecoveryActivityDuration, unit: .second())
+            return (activityType == nil || activityType?.uintValue == workout.workoutActivityType.rawValue)
+                && (duration.map { abs($0 - workout.duration) < 60 } ?? true)
+        }
+        return safeDoubleValue(from: matchingSample?.quantity, unit: bpmUnit)
     }
 
     private func fetchEffortScores(
@@ -760,7 +754,7 @@ extension HealthKitManager {
             }
         }
 
-        return points.isEmpty ? nil : points
+        return points.isEmpty ? nil : points.sorted { $0.timestamp < $1.timestamp }
     }
 
     // MARK: - VO2 Max, Readiness & Athlete Profile Queries
@@ -1040,16 +1034,10 @@ extension HealthKitManager {
 
     private func extractHumidityPercent(from metadata: [String: Any]?) -> Double? {
         guard let raw = quantityDouble(from: metadata, key: HKMetadataKeyWeatherHumidity, unit: .percent()),
-              raw >= 0 else {
+              (0...1).contains(raw) else {
             return nil
         }
-        if raw > 0, raw <= 1.0 {
-            return raw * 100.0
-        }
-        if raw > 100.0 {
-            return raw / 100.0
-        }
-        return raw
+        return raw * 100
     }
 
     private func safeDoubleValue(from quantity: HKQuantity?, unit: HKUnit) -> Double? {

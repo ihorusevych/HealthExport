@@ -48,7 +48,6 @@ final class HealthKitManager {
     /// On iOS 27+, populated when the user granted time-limited read access for workouts.
     var workoutEarliestAuthorizedSampleDate: Date? = nil
     var workoutLastErrorMessage: String? = nil
-    var workoutLastError: Error? = nil
 
     init(healthStore: HKHealthStore? = HealthKitManager.sharedStore) {
         self.healthStore = healthStore

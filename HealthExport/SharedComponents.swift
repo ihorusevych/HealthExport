@@ -92,12 +92,13 @@ struct MetricTile: View {
 
 struct StatusBadge: View {
     let state: HealthKitManager.AuthorizationState
+    var authorizedLabel: String = "authorized"
     var accessibilityID: String = "authorizationStatusText"
 
     private var statusText: String {
         switch state {
         case .notRequested: return "not requested"
-        case .authorized: return "authorized"
+        case .authorized: return authorizedLabel
         case .denied: return "denied"
         case .unavailable: return "unavailable"
         }
@@ -186,10 +187,10 @@ enum ExportFormatting {
         GridItem(.flexible(), spacing: 8)
     ]
 
-    static func currentFileDateString(timeZone: TimeZone = .current) -> String {
+    static func currentFileDateString(date: Date = .now, timeZone: TimeZone = .current) -> String {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
-        let components = calendar.dateComponents([.year, .month, .day], from: .now)
+        let components = calendar.dateComponents([.year, .month, .day], from: date)
         return String(
             format: "%04d-%02d-%02d",
             components.year ?? 1970,

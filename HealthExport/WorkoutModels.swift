@@ -354,7 +354,9 @@ public nonisolated enum WorkoutActivityTypeMapper {
         case .jumpRope: return "jumpRope"
         case .kickboxing: return "kickboxing"
         case .boxing: return "boxing"
+        case .curling: return "curling"
         case .martialArts: return "martialArts"
+        case .taiChi: return "taiChi"
         case .crossCountrySkiing: return "crossCountrySkiing"
         case .downhillSkiing: return "downhillSkiing"
         case .snowboarding: return "snowboarding"
@@ -413,7 +415,7 @@ public nonisolated enum WorkoutActivityTypeMapper {
         case .discSports: return "discSports"
         case .fitnessGaming: return "fitnessGaming"
         case .other: return "other"
-        @unknown default:
+        default:
             return "activity_\(activityType.rawValue)"
         }
     }
@@ -539,6 +541,7 @@ public nonisolated enum WorkoutActivityTypeMapper {
         case .maxExercise: return "max_exercise"
         case .predictionSubMaxExercise: return "prediction_sub_max_exercise"
         case .predictionNonExercise: return "prediction_non_exercise"
+        case .predictionStepTest: return "prediction_step_test"
         @unknown default:
             return "unknown(\(rawValue))"
         }

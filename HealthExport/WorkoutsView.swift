@@ -25,15 +25,21 @@ struct WorkoutsView: View {
         var id: String { rawValue }
     }
 
+    private struct ExportOptions: Equatable, Sendable {
+        var includeTimeSeries = true
+        var includeVO2Max = true
+        var includeRoutePoints = false
+    }
+
     @Environment(\.scenePhase) private var scenePhase
     @State private var healthKitManager = HealthKitManager()
     @State private var selectedPreset: RangePreset = .days30
     @State private var customDays: Int = 60
-    @State private var includeTimeSeries = true
-    @State private var includeVO2Max = true
-    @State private var includeRoutePoints = false
+    @State private var exportOptions = ExportOptions()
+    @State private var preparedOptions: ExportOptions?
     @State private var loadedWithRoutePoints = false
     @State private var isLoading = false
+    @State private var isPreparingJSON = false
     @State private var loadedBundle: WorkoutLoadBundle?
     @State private var uiSummary: WorkoutUISummary = .empty
     @State private var jsonPreview: String = ""
@@ -56,7 +62,15 @@ struct WorkoutsView: View {
     }
 
     private var jsonExportFilename: String {
-        "health-workouts-\(ExportFormatting.currentFileDateString())-\(effectiveRangeDays)d.json"
+        let date = loadedBundle?.loadedAt ?? .now
+        let days = loadedBundle?.loadedRangeDays ?? effectiveRangeDays
+        return "health-workouts-\(ExportFormatting.currentFileDateString(date: date))-\(days)d.json"
+    }
+
+    private var canExport: Bool {
+        !isLoading && !isPreparingJSON && !jsonPreview.isEmpty
+            && loadedBundle?.loadedRangeDays == effectiveRangeDays
+            && preparedOptions == exportOptions
     }
 
     var body: some View {
@@ -85,17 +99,16 @@ struct WorkoutsView: View {
                     }
                 }
             }
-            .onChange(of: includeTimeSeries) { _, _ in
-                regenerateJSONIfLoaded()
-            }
-            .onChange(of: includeVO2Max) { _, _ in
-                regenerateJSONIfLoaded()
-            }
-            .onChange(of: includeRoutePoints) { _, newValue in
-                if newValue, loadedBundle != nil, loadedWithRoutePoints == false {
-                    Task { await loadWorkoutData() }
+            .onChange(of: exportOptions) { _, options in
+                guard let loadedBundle else { return }
+                jsonPreview = ""
+                if options.includeRoutePoints, !loadedWithRoutePoints {
+                    if loadedBundle.loadedRangeDays == effectiveRangeDays {
+                        Task { await loadWorkoutData() }
+                    }
                 } else {
-                    regenerateJSONIfLoaded()
+                    isPreparingJSON = true
+                    Task { await regenerateJSON(from: loadedBundle) }
                 }
             }
             .alert(
@@ -117,7 +130,7 @@ struct WorkoutsView: View {
             }
             .fileExporter(
                 isPresented: $isExportingJSONFile,
-                item: jsonPreview.isEmpty ? nil : JSONExportFile(text: jsonPreview),
+                item: canExport ? JSONExportFile(text: jsonPreview) : nil,
                 contentTypes: [.json],
                 defaultFilename: jsonExportFilename,
                 onCompletion: { result in
@@ -145,6 +158,7 @@ struct WorkoutsView: View {
                             .font(.headline)
                         StatusBadge(
                             state: healthKitManager.workoutAuthorizationState,
+                            authorizedLabel: "Requested",
                             accessibilityID: "workoutAuthorizationStatusText"
                         )
                     }
@@ -165,25 +179,34 @@ struct WorkoutsView: View {
                     .foregroundStyle(.orange)
                 }
 
-                Picker("Range", selection: $selectedPreset) {
-                    ForEach(RangePreset.allCases) { preset in
-                        Text(preset.rawValue).tag(preset)
+                VStack(alignment: .leading, spacing: 14) {
+                    Picker("Range", selection: $selectedPreset) {
+                        ForEach(RangePreset.allCases) { preset in
+                            Text(preset.rawValue).tag(preset)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    if selectedPreset == .custom {
+                        Stepper(value: $customDays, in: 1...365) {
+                            HStack {
+                                Text("Last")
+                                Text("\(customDays)")
+                                    .font(.headline.monospacedDigit())
+                                    .foregroundStyle(.orange)
+                                Text(customDays == 1 ? "day" : "days")
+                            }
+                            .font(.subheadline)
+                        }
+                        .padding(.horizontal, 4)
                     }
                 }
-                .pickerStyle(.segmented)
+                .disabled(isLoading)
 
-                if selectedPreset == .custom {
-                    Stepper(value: $customDays, in: 1...365) {
-                        HStack {
-                            Text("Last")
-                            Text("\(customDays)")
-                                .font(.headline.monospacedDigit())
-                                .foregroundStyle(.orange)
-                            Text(customDays == 1 ? "day" : "days")
-                        }
-                        .font(.subheadline)
-                    }
-                    .padding(.horizontal, 4)
+                if let loadedBundle, loadedBundle.loadedRangeDays != effectiveRangeDays {
+                    Text("Showing the last \(loadedBundle.loadedRangeDays) days. Load workouts to export the selected range.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 Button {
@@ -198,7 +221,7 @@ struct WorkoutsView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .tint(.orange)
-                .disabled(healthKitManager.workoutAuthorizationState == .unavailable || isLoading)
+                .disabled(healthKitManager.workoutAuthorizationState == .unavailable || isLoading || isPreparingJSON)
             }
         }
     }
@@ -370,7 +393,7 @@ struct WorkoutsView: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                     .tint(.orange)
-                    .disabled(jsonPreview.isEmpty || isLoading)
+                    .disabled(!canExport)
 
                     Button {
                         copyJSONToClipboard()
@@ -379,10 +402,12 @@ struct WorkoutsView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.large)
-                    .disabled(jsonPreview.isEmpty || isLoading)
+                    .disabled(!canExport)
                 }
 
-                if let exportResultMessage {
+                if isPreparingJSON {
+                    ProgressView("Preparing JSON…")
+                } else if let exportResultMessage {
                     FeedbackBanner(message: exportResultMessage, isError: exportResultIsError)
                 }
 
@@ -390,11 +415,11 @@ struct WorkoutsView: View {
 
                 DisclosureGroup(isExpanded: $isExportOptionsExpanded) {
                     VStack(alignment: .leading, spacing: 12) {
-                        Toggle("Include HR/speed/power time-series", isOn: $includeTimeSeries)
+                        Toggle("Include HR/speed/power time-series", isOn: $exportOptions.includeTimeSeries)
                             .toggleStyle(.switch)
 
                         VStack(alignment: .leading, spacing: 2) {
-                            Toggle("Include Apple VO2 Max", isOn: $includeVO2Max)
+                            Toggle("Include Apple VO2 Max", isOn: $exportOptions.includeVO2Max)
                                 .toggleStyle(.switch)
                             Text("Turn off for blind AI VO2 max estimation.")
                                 .font(.caption)
@@ -402,7 +427,7 @@ struct WorkoutsView: View {
                         }
 
                         VStack(alignment: .leading, spacing: 2) {
-                            Toggle("Include GPS route points", isOn: $includeRoutePoints)
+                            Toggle("Include GPS route points", isOn: $exportOptions.includeRoutePoints)
                                 .toggleStyle(.switch)
                             Text("Includes route coordinates and altitude; increases payload size.")
                                 .font(.caption)
@@ -410,6 +435,7 @@ struct WorkoutsView: View {
                         }
                     }
                     .tint(.orange)
+                    .disabled(isLoading || isPreparingJSON)
                     .padding(.top, 8)
                 } label: {
                     Label("Export Options", systemImage: "slider.horizontal.3")
@@ -470,7 +496,7 @@ struct WorkoutsView: View {
     // MARK: - Actions
 
     private func loadWorkoutData() async {
-        guard isLoading == false else { return }
+        guard !isLoading, !isPreparingJSON else { return }
 
         isLoading = true
         exportResultMessage = nil
@@ -485,55 +511,64 @@ struct WorkoutsView: View {
         }
 
         let range = effectiveRangeDays
-        let shouldIncludeRoutes = includeRoutePoints
-        let bundle = await healthKitManager.loadWorkouts(
+        let shouldIncludeRoutes = exportOptions.includeRoutePoints
+        guard let bundle = await healthKitManager.loadWorkouts(
             rangeDays: range,
-            includeTimeSeries: includeTimeSeries,
             includeRoutePoints: shouldIncludeRoutes
-        )
+        ) else { return }
 
+        let summary = await Task.detached { WorkoutExporter.summaryStats(bundle: bundle) }.value
         loadedBundle = bundle
         loadedWithRoutePoints = shouldIncludeRoutes
-        uiSummary = WorkoutExporter.summaryStats(bundle: bundle)
-        regenerateJSON(from: bundle)
+        uiSummary = summary
+        await regenerateJSON(from: bundle)
 
-        if bundle.workouts.isEmpty, healthKitManager.workoutLastErrorMessage == nil {
+        if bundle.workouts.isEmpty, !exportResultIsError {
             exportResultIsError = false
             exportResultMessage = "Loaded 0 workouts for the last \(range) days."
         }
     }
 
-    private func regenerateJSONIfLoaded() {
-        guard let loadedBundle else { return }
-        regenerateJSON(from: loadedBundle)
-    }
+    private func regenerateJSON(from bundle: WorkoutLoadBundle) async {
+        isPreparingJSON = true
+        defer { isPreparingJSON = false }
+        let options = exportOptions
+        let timeZone = TimeZone.current
+        jsonPreview = ""
+        exportResultMessage = nil
+        exportResultIsError = false
 
-    private func regenerateJSON(from bundle: WorkoutLoadBundle) {
-        jsonPreview = WorkoutExporter.makeJSON(
-            bundle: bundle,
-            rangeDays: bundle.loadedRangeDays,
-            includeTimeSeries: includeTimeSeries,
-            includeVO2Max: includeVO2Max,
-            includeRoutePoints: includeRoutePoints,
-            timeZone: .current
-        )
+        do {
+            jsonPreview = try await Task.detached {
+                try WorkoutExporter.makeJSON(
+                    bundle: bundle,
+                    includeTimeSeries: options.includeTimeSeries,
+                    includeVO2Max: options.includeVO2Max,
+                    includeRoutePoints: options.includeRoutePoints,
+                    timeZone: timeZone
+                )
+            }.value
+            preparedOptions = options
+        } catch {
+            exportResultIsError = true
+            exportResultMessage = "Could not prepare JSON: \(error.localizedDescription)"
+        }
     }
 
     private func exportJSONToFile() {
-        guard jsonPreview.isEmpty == false else {
-            exportResultIsError = true
-            exportResultMessage = "Load workouts first."
-            return
-        }
+        guard canExport else { return }
         exportResultMessage = nil
         exportResultIsError = false
         isExportingJSONFile = true
     }
 
     private func copyJSONToClipboard() {
-        guard jsonPreview.isEmpty == false else { return }
+        guard canExport else { return }
         #if canImport(UIKit)
-        UIPasteboard.general.string = jsonPreview
+        UIPasteboard.general.setItems(
+            [[UTType.plainText.identifier: jsonPreview]],
+            options: [.localOnly: true]
+        )
         exportResultIsError = false
         exportResultMessage = "Copied JSON to clipboard."
         #endif

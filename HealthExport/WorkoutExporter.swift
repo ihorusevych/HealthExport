@@ -7,14 +7,8 @@
 //
 
 import Foundation
-import OSLog
 
 nonisolated enum WorkoutExporter {
-    private static let logger = Logger(
-        subsystem: Bundle.main.bundleIdentifier ?? "com.podillya.HealthExport",
-        category: "WorkoutExport"
-    )
-
     /// Maximum time interval attributed to a single heart rate sample in fallback zone calculation.
     private static let maxHeartRateSampleGapSeconds: TimeInterval = 15.0
     /// Minimum active workout duration (20 minutes) required to compute aerobic decoupling.
@@ -25,13 +19,11 @@ nonisolated enum WorkoutExporter {
     /// Serializes a loaded workout bundle to pretty-printed UTF-8 JSON matching the `workouts_cardio` v1.0 schema.
     static func makeJSON(
         bundle: WorkoutLoadBundle,
-        rangeDays: Int,
         includeTimeSeries: Bool,
         includeVO2Max: Bool,
         includeRoutePoints: Bool,
         timeZone: TimeZone = .current
-    ) -> String {
-        let now = Date()
+    ) throws -> String {
         let utcFormatter = makeUTCISOFormatter()
 
         let observedMaxHR = bundle.workouts.compactMap(\.maxHeartRateBPM).filter(\.isFinite).max()
@@ -132,8 +124,8 @@ nonisolated enum WorkoutExporter {
                 totalActiveEnergyKcal += kcal
             }
 
-            if let resolvedZones {
-                for zone in resolvedZones.zones where (1...5).contains(zone.zone) {
+            if let resolvedZones, resolvedZones.zones.count == 5 {
+                for zone in resolvedZones.zones {
                     zoneTotals[zone.zone, default: 0] += zone.seconds
                 }
             }
@@ -305,10 +297,10 @@ nonisolated enum WorkoutExporter {
         let document = WorkoutExportDocument(
             export_version: "1.0",
             export_type: "workouts_cardio",
-            generated_at: utcFormatter.string(from: now),
+            generated_at: utcFormatter.string(from: bundle.loadedAt),
             settings: WorkoutExportSettingsOut(
                 calendar_timezone: timeZone.identifier,
-                range_days: max(1, rangeDays),
+                range_days: bundle.loadedRangeDays,
                 include_time_series: includeTimeSeries,
                 include_vo2_max: includeVO2Max,
                 include_route_points: includeRoutePoints
@@ -323,13 +315,8 @@ nonisolated enum WorkoutExporter {
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        do {
-            let data = try encoder.encode(document)
-            return String(decoding: data, as: UTF8.self)
-        } catch {
-            logger.error("Failed to encode workout JSON: \(error.localizedDescription, privacy: .public)")
-            return "{}"
-        }
+        let data = try encoder.encode(document)
+        return String(decoding: data, as: UTF8.self)
     }
 
     /// Computes summary metrics, 5-zone totals, and display rows for `WorkoutsView`.
@@ -362,7 +349,7 @@ nonisolated enum WorkoutExporter {
                 for: workout,
                 profile: bundle.athleteProfile,
                 observedMaxHR: observedMaxHR
-            ) {
+            ), resolvedZones.zones.count == 5 {
                 for zone in resolvedZones.zones {
                     switch zone.zone {
                     case 1: z1 += zone.seconds
@@ -446,24 +433,11 @@ nonisolated enum WorkoutExporter {
             return nil
         }
 
-        let spec: ZoneSpec
-        if profile.preferredHeartRateZones.isEmpty == false {
-            spec = ZoneSpec(
-                source: profile.preferredHeartRateZonesSource ?? "apple_native",
-                zones: profile.preferredHeartRateZones.map {
-                    ZoneBoundary(zone: $0.zone, minBPM: $0.minBPM, maxBPM: $0.maxBPM)
-                }
-            )
-        } else {
-            let effectiveObservedMax = max(observedMaxHR ?? 0, workout.maxHeartRateBPM ?? 0)
-            guard let built = buildFallbackZoneSpec(
-                profile: profile,
-                observedMaxHR: effectiveObservedMax > 0 ? effectiveObservedMax : nil
-            ) else {
-                return nil
-            }
-            spec = built
-        }
+        let effectiveObservedMax = max(observedMaxHR ?? 0, workout.maxHeartRateBPM ?? 0)
+        guard let spec = buildFallbackZoneSpec(
+            profile: profile,
+            observedMaxHR: effectiveObservedMax > 0 ? effectiveObservedMax : nil
+        ) else { return nil }
 
         return computeFallbackHeartRateZones(
             workout: workout,
@@ -472,11 +446,11 @@ nonisolated enum WorkoutExporter {
     }
 
     private static func convertNativeZoneGroupOut(_ group: RawWorkoutZoneGroup) -> WorkoutHeartRateZonesOut? {
-        guard group.zones.isEmpty == false else { return nil }
         let total = group.zones.reduce(0.0) { $0 + max(0, $1.durationSeconds) }
+        guard total > 0 else { return nil }
         let zonesOut: [WorkoutZoneOut] = group.zones.sorted { $0.zone < $1.zone }.map { z in
             let sec = max(0, Int(z.durationSeconds.rounded()))
-            let pct = total > 0 ? roundTo((max(0, z.durationSeconds) / total) * 100.0, decimals: 1) : 0.0
+            let pct = roundTo((max(0, z.durationSeconds) / total) * 100.0, decimals: 1)
             return WorkoutZoneOut(
                 zone: z.zone,
                 min_bpm: rounded1(z.minBPM),
@@ -548,57 +522,59 @@ nonisolated enum WorkoutExporter {
         spec: ZoneSpec
     ) -> WorkoutHeartRateZonesOut? {
         let sortedHR = workout.heartRateSeries
-            .filter { $0.bpm.isFinite && $0.bpm > 0 }
+            .filter {
+                $0.bpm.isFinite && $0.bpm > 0
+                    && $0.timestamp >= workout.startDate && $0.timestamp < workout.endDate
+            }
             .sorted { $0.timestamp < $1.timestamp }
-        guard sortedHR.isEmpty == false else { return nil }
+        guard !sortedHR.isEmpty, workout.durationSeconds > 0 else { return nil }
 
         let pauseIntervals = extractPauseIntervals(from: workout)
         var rawSecondsByZone = Array(repeating: 0.0, count: spec.zones.count)
 
-        for idx in 0..<sortedHR.count {
+        var pauseIndex = pauseIntervals.startIndex
+        for idx in sortedHR.indices {
             let current = sortedHR[idx]
-            let rawStart = max(workout.startDate, current.timestamp)
+            let rawStart = current.timestamp
             let nextTimestamp: Date
             if idx + 1 < sortedHR.count {
                 nextTimestamp = sortedHR[idx + 1].timestamp
             } else {
-                nextTimestamp = min(workout.endDate, rawStart.addingTimeInterval(5.0))
+                nextTimestamp = rawStart.addingTimeInterval(5.0)
             }
-            let rawEnd = min(workout.endDate, nextTimestamp)
-            guard rawEnd > rawStart else { continue }
-
-            let activeDuration = activeDurationExcludingPauses(
-                start: rawStart,
-                end: rawEnd,
-                pauses: pauseIntervals
-            )
-            let cappedDuration = min(activeDuration, maxHeartRateSampleGapSeconds)
-            guard cappedDuration > 0 else { continue }
+            while pauseIndex < pauseIntervals.endIndex, pauseIntervals[pauseIndex].end <= rawStart {
+                pauseIndex += 1
+            }
+            var rawEnd = min(workout.endDate, nextTimestamp, rawStart.addingTimeInterval(maxHeartRateSampleGapSeconds))
+            if pauseIndex < pauseIntervals.endIndex {
+                rawEnd = min(rawEnd, pauseIntervals[pauseIndex].start)
+            }
+            let activeDuration = rawEnd.timeIntervalSince(rawStart)
+            guard activeDuration > 0 else { continue }
 
             let zoneIndex = classifyZoneIndex(bpm: current.bpm, zones: spec.zones)
-            rawSecondsByZone[zoneIndex] += cappedDuration
+            rawSecondsByZone[zoneIndex] += activeDuration
         }
 
         // Clamp total attributed zone seconds so they never exceed the workout's active duration.
         let rawTotal = rawSecondsByZone.reduce(0.0, +)
         guard rawTotal > 0 else { return nil }
 
-        let activeCap = workout.durationSeconds > 0 ? workout.durationSeconds : rawTotal
+        let activeCap = workout.durationSeconds
         let scale = rawTotal > activeCap ? (activeCap / rawTotal) : 1.0
         let scaledDurations = rawSecondsByZone.map { $0 * scale }
         let finalTotal = scaledDurations.reduce(0.0, +)
 
-        // Ensure integer seconds sum <= Int(activeCap.rounded(.down)) when capped.
-        var intSeconds = scaledDurations.map { max(0, Int($0.rounded())) }
-        let maxAllowedIntSeconds = max(0, Int(activeCap.rounded()))
-        if maxAllowedIntSeconds > 0 {
-            let intSum = intSeconds.reduce(0, +)
-            if intSum > maxAllowedIntSeconds {
-                let overflow = intSum - maxAllowedIntSeconds
-                if let largestIndex = intSeconds.indices.max(by: { intSeconds[$0] < intSeconds[$1] }) {
-                    intSeconds[largestIndex] = max(0, intSeconds[largestIndex] - overflow)
-                }
-            }
+        // Round the total once, then award remaining seconds to the largest remainders.
+        var intSeconds = scaledDurations.map { Int($0.rounded(.down)) }
+        let remainderOrder = scaledDurations.indices.sorted { lhs, rhs in
+            let left = scaledDurations[lhs] - Double(intSeconds[lhs])
+            let right = scaledDurations[rhs] - Double(intSeconds[rhs])
+            return left == right ? lhs < rhs : left > right
+        }
+        let remainingSeconds = max(0, Int(finalTotal.rounded()) - intSeconds.reduce(0, +))
+        for index in remainderOrder.prefix(remainingSeconds) {
+            intSeconds[index] += 1
         }
 
         let zonesOut: [WorkoutZoneOut] = spec.zones.enumerated().map { idx, boundary in
@@ -635,54 +611,31 @@ nonisolated enum WorkoutExporter {
     static func extractPauseIntervals(from workout: RawWorkoutSample) -> [DateInterval] {
         let sortedEvents = workout.events.sorted { $0.startDate < $1.startDate }
         var intervals: [DateInterval] = []
-        var openPauseStart: Date?
+        var openPauses: [String: Date] = [:]
 
         for event in sortedEvents {
             switch event.typeName {
             case "pause", "motion_paused":
                 if event.endDate > event.startDate {
                     intervals.append(DateInterval(start: event.startDate, end: event.endDate))
-                } else if openPauseStart == nil {
-                    openPauseStart = event.startDate
+                } else if openPauses[event.typeName] == nil {
+                    openPauses[event.typeName] = event.startDate
                 }
             case "resume", "motion_resumed":
-                if let pauseStart = openPauseStart, event.startDate > pauseStart {
+                let pauseType = event.typeName == "resume" ? "pause" : "motion_paused"
+                if let pauseStart = openPauses.removeValue(forKey: pauseType), event.startDate > pauseStart {
                     intervals.append(DateInterval(start: pauseStart, end: event.startDate))
                 }
-                openPauseStart = nil
             default:
                 break
             }
         }
 
-        if let pauseStart = openPauseStart, workout.endDate > pauseStart {
+        for pauseStart in openPauses.values where workout.endDate > pauseStart {
             intervals.append(DateInterval(start: pauseStart, end: workout.endDate))
         }
 
         return mergeIntervals(intervals)
-    }
-
-    private static func activeDurationExcludingPauses(
-        start: Date,
-        end: Date,
-        pauses: [DateInterval]
-    ) -> TimeInterval {
-        guard end > start else { return 0 }
-        let total = end.timeIntervalSince(start)
-        guard pauses.isEmpty == false else { return total }
-
-        var pausedOverlap: TimeInterval = 0
-        for pause in pauses {
-            if pause.end <= start { continue }
-            if pause.start >= end { break }
-            let overlapStart = max(start, pause.start)
-            let overlapEnd = min(end, pause.end)
-            if overlapEnd > overlapStart {
-                pausedOverlap += overlapEnd.timeIntervalSince(overlapStart)
-            }
-        }
-
-        return max(0, total - pausedOverlap)
     }
 
     // MARK: - Derived Cardio Metrics
@@ -698,7 +651,7 @@ nonisolated enum WorkoutExporter {
         var zone3Percent: Double?
         var zone45Percent: Double?
 
-        if let zones = heartRateZones?.zones, zones.isEmpty == false {
+        if let zones = heartRateZones?.zones, zones.count == 5 {
             let totalSec = zones.reduce(0) { $0 + $1.seconds }
             if totalSec > 0 {
                 let trimp = zones.reduce(0.0) { acc, z in
@@ -809,7 +762,7 @@ nonisolated enum WorkoutExporter {
 
     private static func isTimestampPaused(_ timestamp: Date, pauses: [DateInterval]) -> Bool {
         for pause in pauses {
-            if pause.contains(timestamp) {
+            if pause.start <= timestamp && timestamp < pause.end {
                 return true
             }
         }
