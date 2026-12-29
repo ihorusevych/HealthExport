@@ -6,8 +6,19 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXContainerItemProxy section */
+		34E02CFA2FF595BA008620FB /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 34E02CE22FF595B7008620FB /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 34E02CE92FF595B8008620FB;
+			remoteInfo = HealthExport;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
 		34E02CEA2FF595B8008620FB /* HealthExport.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HealthExport.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		34E02CF82FF595BA008620FB /* HealthExportTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HealthExportTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -16,10 +27,22 @@
 			path = HealthExport;
 			sourceTree = "<group>";
 		};
+		34E02CF92FF595BA008620FB /* HealthExportTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = HealthExportTests;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		34E02CE72FF595B8008620FB /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		34E02CFD2FF595BA008620FB /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -33,6 +56,7 @@
 			isa = PBXGroup;
 			children = (
 				34E02CEC2FF595B8008620FB /* HealthExport */,
+				34E02CF92FF595BA008620FB /* HealthExportTests */,
 				34E02CEB2FF595B8008620FB /* Products */,
 			);
 			sourceTree = "<group>";
@@ -41,6 +65,7 @@
 			isa = PBXGroup;
 			children = (
 				34E02CEA2FF595B8008620FB /* HealthExport.app */,
+				34E02CF82FF595BA008620FB /* HealthExportTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -70,6 +95,29 @@
 			productReference = 34E02CEA2FF595B8008620FB /* HealthExport.app */;
 			productType = "com.apple.product-type.application";
 		};
+		34E02CFF2FF595BA008620FB /* HealthExportTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 34E02D002FF595BA008620FB /* Build configuration list for PBXNativeTarget "HealthExportTests" */;
+			buildPhases = (
+				34E02CFC2FF595BA008620FB /* Sources */,
+				34E02CFD2FF595BA008620FB /* Frameworks */,
+				34E02CFE2FF595BA008620FB /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				34E02CFB2FF595BA008620FB /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				34E02CF92FF595BA008620FB /* HealthExportTests */,
+			);
+			name = HealthExportTests;
+			packageProductDependencies = (
+			);
+			productName = HealthExportTests;
+			productReference = 34E02CF82FF595BA008620FB /* HealthExportTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -82,6 +130,10 @@
 				TargetAttributes = {
 					34E02CE92FF595B8008620FB = {
 						CreatedOnToolsVersion = 26.2;
+					};
+					34E02CFF2FF595BA008620FB = {
+						CreatedOnToolsVersion = 26.2;
+						TestTargetID = 34E02CE92FF595B8008620FB;
 					};
 				};
 			};
@@ -100,12 +152,20 @@
 			projectRoot = "";
 			targets = (
 				34E02CE92FF595B8008620FB /* HealthExport */,
+				34E02CFF2FF595BA008620FB /* HealthExportTests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		34E02CE82FF595B8008620FB /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		34E02CFE2FF595BA008620FB /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -122,7 +182,22 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		34E02CFC2FF595BA008620FB /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		34E02CFB2FF595BA008620FB /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 34E02CE92FF595B8008620FB /* HealthExport */;
+			targetProxy = 34E02CFA2FF595BA008620FB /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		34E02CF32FF595BA008620FB /* Debug */ = {
@@ -314,6 +389,52 @@
 			};
 			name = Release;
 		};
+		34E02D012FF595BA008620FB /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = MMAZYWSUVS;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.podillya.HealthExportTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/HealthExport.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HealthExport";
+			};
+			name = Debug;
+		};
+		34E02D022FF595BA008620FB /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = MMAZYWSUVS;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.2;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.podillya.HealthExportTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/HealthExport.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HealthExport";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -331,6 +452,15 @@
 			buildConfigurations = (
 				34E02CF62FF595BA008620FB /* Debug */,
 				34E02CF72FF595BA008620FB /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		34E02D002FF595BA008620FB /* Build configuration list for PBXNativeTarget "HealthExportTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				34E02D012FF595BA008620FB /* Debug */,
+				34E02D022FF595BA008620FB /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
