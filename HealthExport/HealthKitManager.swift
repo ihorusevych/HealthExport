@@ -49,7 +49,11 @@ final class HealthKitManager {
     var workoutEarliestAuthorizedSampleDate: Date? = nil
     var workoutLastErrorMessage: String? = nil
 
-    init(healthStore: HKHealthStore? = HealthKitManager.sharedStore) {
+    convenience init() {
+        self.init(healthStore: Self.sharedStore)
+    }
+
+    init(healthStore: HKHealthStore?) {
         self.healthStore = healthStore
         // If Health data isn't available on this device (e.g., some iPad models or simulators), mark as unavailable.
         if healthStore == nil {

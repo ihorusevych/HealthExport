@@ -5,6 +5,7 @@
 //  Created by Ihor Usevych on 01.07.2026.
 //
 
+import Combine
 import CoreTransferable
 import Foundation
 import OSLog
@@ -135,7 +136,7 @@ struct SleepExportView: View {
             }
             #if canImport(UIKit)
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
-                Task { await runPendingWeeklyExportIfNeeded() }
+                Task<Void, Never> { await runPendingWeeklyExportIfNeeded() }
             }
             #endif
         }
