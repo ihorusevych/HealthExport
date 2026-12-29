@@ -153,6 +153,18 @@ Each `notion_records` item includes fields such as:
 - `IntervalMerge.swift` - interval deduplication helpers (used by both sleep totals and workout pause exclusion).
 - `WebhookClient.swift` - webhook POST client and payload filtering helpers.
 - `PrivacyInfo.xcprivacy` - Apple Privacy Manifest declaring `UserDefaults` required-reason API usage (`CA92.1`).
+- `HealthExportTests/` - Swift Testing unit test target covering `IntervalMerge`, `WebhookClient`, `SleepExporter`, `WorkoutExporter`, and `ExportFormatting`.
+
+## Tests
+
+Unit tests live in the `HealthExportTests` target using Swift Testing (`import Testing`) and run on the iOS Simulator without requiring live HealthKit data:
+
+- Press **Cmd+U** in Xcode with the `HealthExport` scheme selected, or
+- Run via CLI:
+
+```bash
+xcodebuild test -project HealthExport.xcodeproj -scheme HealthExport -destination 'platform=iOS Simulator,name=iPhone 17'
+```
 
 ## Notes
 
