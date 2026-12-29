@@ -80,9 +80,10 @@ struct WorkoutExporterTests {
         let workout = makeWorkout(durationSeconds: 400, elapsedSeconds: 600, events: events)
         let pauses = WorkoutExporter.extractPauseIntervals(from: workout)
 
-        #expect(pauses.count == 2)
-        #expect(pauses[0] == DateInterval(start: baseDate.addingTimeInterval(100), end: baseDate.addingTimeInterval(200)))
-        #expect(pauses[1] == DateInterval(start: baseDate.addingTimeInterval(500), end: baseDate.addingTimeInterval(600)))
+        #expect(pauses == [
+            DateInterval(start: baseDate.addingTimeInterval(100), end: baseDate.addingTimeInterval(200)),
+            DateInterval(start: baseDate.addingTimeInterval(500), end: baseDate.addingTimeInterval(600))
+        ])
     }
 
     // MARK: - Heart Rate Zones (Native & Fallback)
@@ -114,7 +115,7 @@ struct WorkoutExporterTests {
         )
 
         #expect(resolved.source == "apple_native")
-        #expect(resolved.zones.count == 5)
+        try #require(resolved.zones.count == 5)
         #expect(resolved.zones[1].seconds == 600)
         #expect(resolved.zones[1].percent == 60.0)
         #expect(resolved.zones[4].seconds == 0)
@@ -163,7 +164,7 @@ struct WorkoutExporterTests {
         )
 
         #expect(resolved.source == "karvonen_hrr")
-        #expect(resolved.zones.count == 5)
+        try #require(resolved.zones.count == 5)
         #expect(resolved.zones[0].min_bpm == nil)
         #expect(resolved.zones[0].max_bpm == 132.2)
         #expect(resolved.zones[1].min_bpm == 132.2)
@@ -206,9 +207,32 @@ struct WorkoutExporterTests {
             WorkoutExporter.resolveHeartRateZones(for: workout, profile: profile, observedMaxHR: 135)
         )
         #expect(resolved.source == "percent_max_hr")
+        try #require(resolved.zones.count == 5)
         #expect(resolved.zones[1].min_bpm == 108.0)
         #expect(resolved.zones[1].max_bpm == 126.0)
         #expect(resolved.zones[2].seconds == 15)
+    }
+
+    @Test("Fallback heart rate zones preserve rounded active time across fractional buckets")
+    func fallbackZoneRoundingPreservesTotal() throws {
+        let readings = [100.0, 120.0, 140.0, 160.0, 180.0]
+        let series = readings.enumerated().map { index, bpm in
+            RawHeartRatePoint(timestamp: baseDate.addingTimeInterval(0.7 * Double(index)), bpm: bpm)
+        }
+        let workout = makeWorkout(
+            durationSeconds: 1.4,
+            elapsedSeconds: 4,
+            heartRateSeries: series
+        )
+
+        let resolved = try #require(
+            WorkoutExporter.resolveHeartRateZones(
+                for: workout,
+                profile: AthleteProfileContext(),
+                observedMaxHR: 200
+            )
+        )
+        #expect(resolved.zones.map(\.seconds).reduce(0, +) == 1)
     }
 
     // MARK: - Aerobic Decoupling
@@ -385,7 +409,7 @@ struct WorkoutExporterTests {
 
         // Verify daily context aggregation on 2026-12-27 (mean RHR=52, mean HRV=65, SUM exercise_minutes=45, latest body_mass=76.4)
         let dailyContext = try #require(blindRoot["daily_context"] as? [[String: Any]])
-        #expect(dailyContext.count == 1)
+        try #require(dailyContext.count == 1)
         #expect(dailyContext[0]["date"] as? String == "2026-12-27")
         #expect(dailyContext[0]["resting_hr_bpm"] as? Double == 52.0)
         #expect(dailyContext[0]["hrv_sdnn_ms"] as? Double == 65.0)

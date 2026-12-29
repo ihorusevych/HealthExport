@@ -47,7 +47,7 @@ struct ExportFormattingTests {
 
     @Test("kilobytesText calculates UTF-8 payload size in KB")
     func kilobytesText() {
-        let payload = String(repeating: "a", count: 1536) // 1.5 KB
+        let payload = String(repeating: "é", count: 768)
         #expect(ExportFormatting.kilobytesText(payload) == "1.5 KB")
     }
 }

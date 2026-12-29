@@ -143,7 +143,7 @@ struct SleepExporterTests {
         let json = SleepExporter.makeJSON(samples: samples, rangeDays: 7, timeZone: utc)
         let root = try parseJSON(json)
         let nights = try #require(root["nights"] as? [[String: Any]])
-        #expect(nights.count == 2)
+        try #require(nights.count == 2)
 
         #expect(nights[0]["sleep_day"] as? String == "2026-12-28")
         #expect((nights[0]["deduped_totals"] as? [String: Any])?["deduped_sleep_seconds"] as? Int == 1800)
@@ -167,7 +167,7 @@ struct SleepExporterTests {
         )
         let compactRoot = try parseJSON(compactJSON)
         let compactNights = try #require(compactRoot["nights"] as? [[String: Any]])
-        #expect(compactNights.count == 2)
+        try #require(compactNights.count == 2)
         #expect(compactNights[0]["raw_samples"] == nil)
 
         let fullJSON = SleepExporter.makeWebhookJSON(
@@ -178,11 +178,12 @@ struct SleepExporterTests {
         )
         let fullRoot = try parseJSON(fullJSON)
         let fullNights = try #require(fullRoot["nights"] as? [[String: Any]])
+        try #require(fullNights.count == 2)
         #expect((fullNights[0]["raw_samples"] as? [[String: Any]])?.count == 1)
 
         // End-to-end compatibility with WebhookPayloadProcessor
         let keys = WebhookPayloadProcessor.importKeys(in: compactJSON)
-        #expect(keys.count == 2)
+        try #require(keys.count == 2)
         let filtered = try WebhookPayloadProcessor.filteredPayload(
             from: compactJSON,
             sentImportKeys: Set([keys[0]])
