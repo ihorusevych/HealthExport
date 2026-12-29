@@ -9,12 +9,14 @@
 //
 
 import Foundation
-import Combine
 import HealthKit
+import Observation
+import OSLog
 
 /// Represents the current HealthKit authorization / availability state for sleep data.
 @MainActor
-final class HealthKitManager: ObservableObject {
+@Observable
+final class HealthKitManager {
     enum AuthorizationState: String {
         case notRequested
         case authorized
@@ -22,17 +24,29 @@ final class HealthKitManager: ObservableObject {
         case unavailable
     }
 
-    /// Shared HealthKit store instance (nil when Health data is unavailable on this device).
-    private let healthStore: HKHealthStore? = HKHealthStore.isHealthDataAvailable() ? HKHealthStore() : nil
+    /// Single shared HealthKit store instance per Apple's recommendation (nil when unavailable on this device).
+    static let sharedStore: HKHealthStore? = HKHealthStore.isHealthDataAvailable() ? HKHealthStore() : nil
 
-    /// Published state to reflect in the UI.
-    @Published var authorizationState: AuthorizationState = .notRequested
-    @Published var lastErrorMessage: String? = nil
-    @Published var lastError: Error? = nil
+    private static let sleepType = HKCategoryType(.sleepAnalysis)
+    private static let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "com.podillya.HealthExport",
+        category: "HealthKit"
+    )
 
-    init() {
+    private let healthStore: HKHealthStore?
+
+    /// Observable state reflected in the UI.
+    var authorizationState: AuthorizationState = .notRequested
+    /// On iOS 27+, populated when the user granted time-limited read access (e.g., "Past 30 Days and Future Data").
+    /// Nil indicates either full history access, denied access, or an earlier OS version.
+    var earliestAuthorizedSampleDate: Date? = nil
+    var lastErrorMessage: String? = nil
+    var lastError: Error? = nil
+
+    init(healthStore: HKHealthStore? = HealthKitManager.sharedStore) {
+        self.healthStore = healthStore
         // If Health data isn't available on this device (e.g., some iPad models or simulators), mark as unavailable.
-        if HKHealthStore.isHealthDataAvailable() == false {
+        if healthStore == nil {
             authorizationState = .unavailable
         }
     }
@@ -46,111 +60,117 @@ final class HealthKitManager: ObservableObject {
         return false
     }
 
+    /// Checks whether the HealthKit authorization sheet has already been presented and refreshes iOS 27+ limited-history metadata.
+    func refreshAuthorizationStatus() async {
+        guard let healthStore else {
+            authorizationState = .unavailable
+            earliestAuthorizedSampleDate = nil
+            return
+        }
+
+        do {
+            let status = try await healthStore.statusForAuthorizationRequest(
+                toShare: [],
+                read: [Self.sleepType]
+            )
+            switch status {
+            case .unnecessary:
+                authorizationState = .authorized
+                await refreshEarliestAuthorizedSampleDate()
+            case .shouldRequest:
+                if authorizationState != .denied {
+                    authorizationState = .notRequested
+                }
+                earliestAuthorizedSampleDate = nil
+            case .unknown:
+                break
+            @unknown default:
+                break
+            }
+        } catch {
+            Self.logger.debug("Unable to refresh HealthKit authorization status: \(Self.errorDetails(error), privacy: .public)")
+        }
+    }
+
     /// Requests read authorization for sleep analysis only.
-    /// - Note: HealthKit does not expose a direct API to query the current "read" authorization state.
-    ///         We update our state using the `success` flag from the authorization request.
+    /// - Note: HealthKit hides whether read access was denied for privacy. On iOS 27+, tapping "Don't Allow"
+    ///         on the history selection step throws `HKError.Code.errorAuthorizationDenied`, and selecting
+    ///         "Past 30 Days and Future Data" can be detected via `earliestAuthorizedSampleDate(for:)`.
     func requestSleepReadAuthorization() async {
         // Preflight check to avoid crash if Info.plist is missing the required privacy key.
         guard hasRequiredUsageDescription() else {
             lastErrorMessage = "Missing NSHealthShareUsageDescription in Info.plist. Add: \"This app reads sleep data from Apple Health to export it for my personal Health OS.\""
             lastError = nil
             authorizationState = .denied
-            print("[HealthKit] Aborting authorization request: NSHealthShareUsageDescription missing in Info.plist")
+            Self.logger.error("Aborting authorization request: NSHealthShareUsageDescription missing in Info.plist")
             return
         }
 
         guard let healthStore else {
             lastErrorMessage = "Health data is unavailable on this device."
-            lastError = nil
-            authorizationState = .unavailable
-            return
-        }
-
-        guard let sleepType = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) else {
-            lastErrorMessage = "Sleep Analysis type is unavailable on this device/SDK."
             lastError = nil
             authorizationState = .unavailable
             return
         }
 
         // We only request READ access to sleep analysis.
-        let toRead: Set<HKObjectType> = [sleepType]
+        let toRead: Set<HKObjectType> = [Self.sleepType]
 
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            healthStore.requestAuthorization(toShare: [], read: toRead) { [weak self] success, error in
-                // Switch back to the main actor to update published state.
-                Task { @MainActor in
-                    if let error {
-                        print("[HealthKit] Authorization error: \(error.localizedDescription)")
-                        print("[HealthKit] Authorization error details: \(Self.errorDetails(error))")
-                        self?.lastError = error
-                        self?.lastErrorMessage = error.localizedDescription
-                    }
-                    if success {
-                        self?.authorizationState = .authorized
-                        self?.lastError = nil
-                        self?.lastErrorMessage = nil
-                    } else {
-                        self?.authorizationState = .denied
-                        self?.lastErrorMessage = "Health access was not granted. You can change this in the Health app > Data Access & Devices."
-                    }
-                    continuation.resume()
-                }
+        do {
+            try await healthStore.requestAuthorization(toShare: [], read: toRead)
+            authorizationState = .authorized
+            lastError = nil
+            lastErrorMessage = nil
+            await refreshEarliestAuthorizedSampleDate()
+        } catch {
+            Self.logger.error("Authorization error: \(Self.errorDetails(error), privacy: .public)")
+            lastError = error
+            authorizationState = .denied
+            earliestAuthorizedSampleDate = nil
+
+            if (error as? HKError)?.code == .errorAuthorizationDenied {
+                lastErrorMessage = "Health access was not granted. You can change this in the Health app > Apps > Health Export."
+            } else {
+                lastErrorMessage = error.localizedDescription
             }
         }
     }
-    
+
     /// Loads raw sleep samples within the last `rangeDays` days and returns converted samples and a debug summary.
     /// - Parameter rangeDays: The number of days back from now to include.
     /// - Returns: A tuple of converted raw samples and a debug summary.
     func loadSleepSamples(rangeDays: Int) async -> ([RawSleepSample], SleepDebugSummary) {
         let days = max(0, rangeDays)
-        print("[HealthKit] Loading sleep samples for last \(days) day(s)")
+        Self.logger.info("Loading sleep samples for last \(days) day(s)")
         lastError = nil
+        lastErrorMessage = nil
 
         guard let healthStore else {
             lastErrorMessage = "Health data is unavailable on this device."
             return ([], SleepDebugSummary())
         }
 
-        guard let sleepType = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) else {
-            lastErrorMessage = "Sleep Analysis type is unavailable on this device/SDK."
+        let now = Date()
+        let startDate = Calendar.current.date(byAdding: .day, value: -days, to: now)
+            ?? now.addingTimeInterval(-Double(days) * 24 * 3600)
+        let predicate = HKQuery.predicateForSamples(withStart: startDate, end: now, options: [])
+        let descriptor = HKSampleQueryDescriptor(
+            predicates: [.categorySample(type: Self.sleepType, predicate: predicate)],
+            sortDescriptors: [SortDescriptor(\.startDate, order: .forward)]
+        )
+
+        let hkSamples: [HKCategorySample]
+        do {
+            hkSamples = try await descriptor.result(for: healthStore)
+        } catch {
+            Self.logger.error("Sleep query error: \(Self.errorDetails(error), privacy: .public)")
+            lastError = error
+            lastErrorMessage = error.localizedDescription
             return ([], SleepDebugSummary())
         }
 
-        let now = Date()
-        let startDate = Calendar.current.date(byAdding: .day, value: -days, to: now) ?? now.addingTimeInterval(-Double(days) * 24 * 3600)
-        let predicate = HKQuery.predicateForSamples(withStart: startDate, end: now, options: [])
-        let sortDescriptors = [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)]
-
-        let hkSamples: [HKCategorySample] = await withCheckedContinuation { continuation in
-            let query = HKSampleQuery(
-                sampleType: sleepType,
-                predicate: predicate,
-                limit: HKObjectQueryNoLimit,
-                sortDescriptors: sortDescriptors
-            ) { [weak self] _, results, error in
-                if let error {
-                    print("[HealthKit] Sleep query error: \(error.localizedDescription)")
-                    print("[HealthKit] Sleep query error details: \(Self.errorDetails(error))")
-                    Task { @MainActor in
-                        self?.lastError = error
-                        self?.lastErrorMessage = error.localizedDescription
-                    }
-                    continuation.resume(returning: [])
-                    return
-                }
-                guard let results = results as? [HKCategorySample] else {
-                    continuation.resume(returning: [])
-                    return
-                }
-                continuation.resume(returning: results)
-            }
-            healthStore.execute(query)
-        }
-
-        print("[HealthKit] Sleep query returned \(hkSamples.count) HKCategorySample items")
-        lastError = nil
+        await refreshEarliestAuthorizedSampleDate()
+        Self.logger.info("Sleep query returned \(hkSamples.count) HKCategorySample items")
 
         let samples: [RawSleepSample] = hkSamples.map { sample in
             let valueRaw = sample.value
@@ -182,29 +202,78 @@ final class HealthKitManager: ObservableObject {
 
         // Group by source (name + bundle id)
         var grouped: [String: (name: String, bundle: String, count: Int)] = [:]
-        for s in samples {
-            let key = s.sourceBundleIdentifier + "|" + s.sourceName
+        for sample in samples {
+            let key = "\(sample.sourceBundleIdentifier)|\(sample.sourceName)"
             if var existing = grouped[key] {
                 existing.count += 1
                 grouped[key] = existing
             } else {
-                grouped[key] = (name: s.sourceName, bundle: s.sourceBundleIdentifier, count: 1)
+                grouped[key] = (name: sample.sourceName, bundle: sample.sourceBundleIdentifier, count: 1)
             }
         }
-        summary.sources = grouped.values.map { SleepSourceSummary(sourceName: $0.name, sourceBundleIdentifier: $0.bundle, sampleCount: $0.count) }
-            .sorted { lhs, rhs in
-                if lhs.sampleCount == rhs.sampleCount { return lhs.sourceName < rhs.sourceName }
-                return lhs.sampleCount > rhs.sampleCount
-            }
+        summary.sources = grouped.values.map {
+            SleepSourceSummary(sourceName: $0.name, sourceBundleIdentifier: $0.bundle, sampleCount: $0.count)
+        }
+        .sorted { lhs, rhs in
+            if lhs.sampleCount == rhs.sampleCount { return lhs.sourceName < rhs.sourceName }
+            return lhs.sampleCount > rhs.sampleCount
+        }
 
         if summary.sources.isEmpty {
-            print("[HealthKit] Sources found: none")
+            Self.logger.debug("Sources found: none")
         } else {
-            let sourcesDesc = summary.sources.map { "\($0.sourceName) (\($0.sourceBundleIdentifier)): \($0.sampleCount)" }.joined(separator: ", ")
-            print("[HealthKit] Sources found: \(sourcesDesc)")
+            let sourcesDesc = summary.sources
+                .map { "\($0.sourceName) (\($0.sourceBundleIdentifier)): \($0.sampleCount)" }
+                .joined(separator: ", ")
+            Self.logger.debug("Sources found: \(sourcesDesc, privacy: .private)")
         }
 
         return (samples, summary)
+    }
+
+    /// Queries the iOS 27+ limited-history authorization boundary for Sleep Analysis, if supported by the current SDK and OS.
+    private func refreshEarliestAuthorizedSampleDate() async {
+        #if compiler(>=6.4)
+        guard let healthStore else {
+            earliestAuthorizedSampleDate = nil
+            return
+        }
+        if #available(iOS 27.0, *) {
+            do {
+                let earliestDates = try await healthStore.earliestAuthorizedSampleDate(for: [Self.sleepType])
+                earliestAuthorizedSampleDate = earliestDates[Self.sleepType]
+            } catch {
+                Self.logger.debug("Unable to read earliestAuthorizedSampleDate: \(Self.errorDetails(error), privacy: .public)")
+            }
+        }
+        #endif
+    }
+
+    /// Checks whether requesting read authorization for sleep analysis would present the Health permission sheet.
+    static func sleepAuthorizationRequestStatus() async throws -> HKAuthorizationRequestStatus {
+        guard let healthStore = sharedStore else {
+            throw HealthExportShortcutError.healthKitUnavailable
+        }
+        return try await healthStore.statusForAuthorizationRequest(
+            toShare: [],
+            read: [sleepType]
+        )
+    }
+
+    /// Returns true if the error indicates that the HealthKit database is inaccessible because the device is locked.
+    nonisolated static func isProtectedDataError(_ error: Error) -> Bool {
+        if let hkError = error as? HKError, hkError.code == .errorDatabaseInaccessible {
+            return true
+        }
+        let nsError = error as NSError
+        if nsError.domain == HKErrorDomain, nsError.code == HKError.Code.errorDatabaseInaccessible.rawValue {
+            return true
+        }
+        let description = nsError.localizedDescription.lowercased()
+        return description.contains("protected")
+            || description.contains("locked")
+            || description.contains("inaccessible")
+            || description.contains("database")
     }
 
     nonisolated static func errorDetails(_ error: Error) -> String {

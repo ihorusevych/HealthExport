@@ -5,9 +5,10 @@
 //  Created by Ihor Usevych on 01.07.2026.
 //
 
+import CoreTransferable
 import Foundation
+import OSLog
 import SwiftUI
-import Combine
 import UniformTypeIdentifiers
 #if canImport(UIKit)
 import UIKit
@@ -15,8 +16,13 @@ import UIKit
 
 /// Minimal UI for requesting HealthKit access to sleep data only.
 struct ContentView: View {
+    private static let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "com.podillya.HealthExport",
+        category: "Webhook"
+    )
+
     @Environment(\.scenePhase) private var scenePhase
-    @StateObject private var healthKitManager = HealthKitManager()
+    @State private var healthKitManager = HealthKitManager()
     @State private var selectedRangeDays: Int = 7
     @State private var debugSummary = SleepDebugSummary()
     @State private var isLoading = false
@@ -25,6 +31,8 @@ struct ContentView: View {
     @State private var compactWebhookPayload: String = ""
     @State private var fullWebhookPayload: String = ""
     @State private var latestNightSummary: SleepExporter.LatestNightSummary?
+    @State private var recordStats: WebhookRecordStats = .empty
+    @State private var notionWebhookRawCharacterCount: Int?
     @AppStorage(HealthExportSettings.makeWebhookURLKey) private var makeWebhookURL: String = HealthExportSettings.defaultMakeWebhookURL
     @AppStorage("includeRawSamplesInWebhookPayload") private var includeRawSamplesInWebhookPayload = false
     @AppStorage(HealthExportSettings.respectSentImportGuardKey) private var respectSentImportGuard = true
@@ -60,6 +68,9 @@ struct ContentView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Health Export")
             .navigationBarTitleDisplayMode(.inline)
+            .task {
+                await healthKitManager.refreshAuthorizationStatus()
+            }
             .alert("Health Access", isPresented: Binding(get: { healthKitManager.lastErrorMessage != nil }, set: { newValue in
                 if newValue == false { healthKitManager.lastErrorMessage = nil }
             })) {
@@ -79,22 +90,32 @@ struct ContentView: View {
             }
             .fileExporter(
                 isPresented: $isExportingJSONFile,
-                document: JSONExportDocument(text: jsonPreview),
-                contentType: .json,
-                defaultFilename: jsonExportFilename
-            ) { result in
-                switch result {
-                case .success(let url):
-                    fileExportResultIsError = false
-                    fileExportResultMessage = "Saved: \(url.lastPathComponent)"
-                case .failure(let error):
-                    fileExportResultIsError = true
-                    fileExportResultMessage = "Save failed: \(error.localizedDescription)"
+                item: jsonPreview.isEmpty ? nil : JSONExportFile(text: jsonPreview),
+                contentTypes: [.json],
+                defaultFilename: jsonExportFilename,
+                onCompletion: { result in
+                    switch result {
+                    case .success(let url):
+                        fileExportResultIsError = false
+                        fileExportResultMessage = "Saved: \(url.lastPathComponent)"
+                    case .failure(let error):
+                        fileExportResultIsError = true
+                        fileExportResultMessage = "Save failed: \(error.localizedDescription)"
+                    }
                 }
+            )
+            .onChange(of: includeRawSamplesInWebhookPayload) { _, _ in
+                refreshWebhookMetrics()
+            }
+            .onChange(of: sentImportKeysStorage) { _, _ in
+                refreshWebhookMetrics()
             }
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase == .active {
-                    Task { await runPendingWeeklyExportIfNeeded() }
+                    Task {
+                        await healthKitManager.refreshAuthorizationStatus()
+                        await runPendingWeeklyExportIfNeeded()
+                    }
                 }
             }
             #if canImport(UIKit)
@@ -120,6 +141,15 @@ struct ContentView: View {
                     if isLoading {
                         ProgressView()
                     }
+                }
+
+                if let earliestDate = healthKitManager.earliestAuthorizedSampleDate {
+                    Label(
+                        "Limited Health history from \(earliestDate.formatted(date: .abbreviated, time: .omitted)). Change in Health > Apps > Health Export for full history.",
+                        systemImage: "clock.badge.exclamationmark"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.orange)
                 }
 
                 Picker("Range", selection: $selectedRangeDays) {
@@ -175,7 +205,7 @@ struct ContentView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else {
-                            ForEach(Array(debugSummary.sources.enumerated()), id: \.offset) { _, src in
+                            ForEach(debugSummary.sources) { src in
                                 HStack(alignment: .firstTextBaseline) {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(src.sourceName)
@@ -225,9 +255,7 @@ struct ContentView: View {
                     .disabled(jsonPreview.isEmpty)
 
                     Button {
-                        #if canImport(UIKit)
-                        UIPasteboard.general.string = jsonPreview
-                        #endif
+                        copyJSONToClipboard()
                     } label: {
                         Label("Copy", systemImage: "doc.on.doc")
                     }
@@ -282,7 +310,7 @@ struct ContentView: View {
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background((webhookResultIsError ? Color.red : Color.green).opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
                 if let fileExportResultMessage {
@@ -293,7 +321,7 @@ struct ContentView: View {
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background((fileExportResultIsError ? Color.red : Color.green).opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
 
                 Divider()
@@ -305,7 +333,7 @@ struct ContentView: View {
 
                         summaryRow("JSON preview size", byteCountText(jsonPreview))
                         summaryRow("Webhook payload size", webhookPayloadSizeKilobytesText)
-                        summaryRow("Notion Webhook Raw size", notionWebhookRawSizeText.replacingOccurrences(of: "Notion Webhook Raw size: ", with: ""))
+                        summaryRow("Notion Webhook Raw size", notionWebhookRawSizeValueText)
 
                         Button("Reset sent import history", role: .destructive) {
                             showResetSentHistoryConfirmation = true
@@ -352,6 +380,7 @@ struct ContentView: View {
                     Text("- In Signing & Capabilities, add the HealthKit capability.")
                     Text("- In Info.plist, set NSHealthShareUsageDescription = \"This app reads sleep data from Apple Health to export it for my personal Health OS.\"")
                     Text("- NSHealthUpdateUsageDescription is not required because the app does not write health data.")
+                    Text("- On iOS 27+, Health asks whether to share the Past 30 Days or All Recorded Data. Choose All Recorded Data if you want full history.")
                 }
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -405,7 +434,7 @@ struct ContentView: View {
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color(.secondarySystemGroupedBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private func sectionTitle(_ title: String, systemImage: String) -> some View {
@@ -429,7 +458,7 @@ struct ContentView: View {
         .padding(10)
         .frame(maxWidth: .infinity, minHeight: 72, alignment: .leading)
         .background(Color(.tertiarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func emptyState(_ text: String) -> some View {
@@ -450,7 +479,7 @@ struct ContentView: View {
         }
         .frame(height: 220)
         .background(Color(.tertiarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var statusText: String {
@@ -483,11 +512,11 @@ struct ContentView: View {
         includeRawSamplesInWebhookPayload ? "Webhook payload: Full debug JSON" : "Webhook payload: Summary only"
     }
 
-    private var notionWebhookRawSizeText: String {
-        guard let characterCount = notionWebhookRawCharacterCount(from: webhookPayloadJSON) else {
-            return "Notion Webhook Raw size: —"
+    private var notionWebhookRawSizeValueText: String {
+        guard let characterCount = notionWebhookRawCharacterCount else {
+            return "—"
         }
-        return "Notion Webhook Raw size: \(characterCount) chars"
+        return "\(characterCount) chars"
     }
 
     private var webhookPayloadSizeKilobytesText: String {
@@ -497,10 +526,6 @@ struct ContentView: View {
 
     private var sentImportKeys: Set<String> {
         SentImportKeyStore.keys(from: sentImportKeysStorage)
-    }
-
-    private var recordStats: WebhookRecordStats {
-        WebhookPayloadProcessor.recordStats(in: webhookPayloadJSON, sentImportKeys: sentImportKeys)
     }
 
     private var jsonExportFilename: String {
@@ -547,10 +572,17 @@ struct ContentView: View {
             includeRawSamples: true
         )
         latestNightSummary = SleepExporter.latestNightSummary(samples: samples, timeZone: .current)
+        refreshWebhookMetrics()
         webhookResultMessage = nil
         webhookResultIsError = false
         fileExportResultMessage = nil
         fileExportResultIsError = false
+    }
+
+    private func refreshWebhookMetrics() {
+        let payload = webhookPayloadJSON
+        recordStats = WebhookPayloadProcessor.recordStats(in: payload, sentImportKeys: sentImportKeys)
+        notionWebhookRawCharacterCount = Self.extractNotionWebhookRawCharacterCount(from: payload)
     }
 
     private func exportJSONToFile() {
@@ -563,6 +595,15 @@ struct ContentView: View {
         fileExportResultMessage = nil
         fileExportResultIsError = false
         isExportingJSONFile = true
+    }
+
+    private func copyJSONToClipboard() {
+        guard jsonPreview.isEmpty == false else { return }
+        #if canImport(UIKit)
+        UIPasteboard.general.string = jsonPreview
+        fileExportResultIsError = false
+        fileExportResultMessage = "Copied JSON to clipboard."
+        #endif
     }
 
     private func postJSONToWebhook() async {
@@ -616,17 +657,11 @@ struct ContentView: View {
         defer { isPostingWebhook = false }
 
         do {
-            print("[Webhook] payload_mode: \(includeRawSamplesInWebhookPayload ? "full_debug_json" : "summary_only")")
-            print("[Webhook] respect_sent_import_guard: \(respectSentImportGuard)")
-            print("[Webhook] generated_notion_records: \(recordStats.generated)")
-            print("[Webhook] posting_notion_records: \(importKeysToMarkSent.count)")
-            print("[Webhook] payload_size_bytes: \(payloadToPost.utf8.count)")
-            if includeRawSamplesInWebhookPayload {
-                print("[Webhook] raw_samples_included: true")
-            }
+            let payloadMode = includeRawSamplesInWebhookPayload ? "full_debug_json" : "summary_only"
+            Self.logger.info("Posting webhook mode=\(payloadMode, privacy: .public) guard=\(respectSentImportGuard) generated=\(recordStats.generated) posting=\(importKeysToMarkSent.count) bytes=\(payloadToPost.utf8.count)")
 
             let result = try await WebhookClient.postJSON(webhookURL: makeWebhookURL, json: payloadToPost)
-            print("[Webhook] http_status_code: \(result.statusCode)")
+            Self.logger.info("Webhook response status=\(result.statusCode)")
 
             webhookResultIsError = (200..<300).contains(result.statusCode) == false
             let statusPrefix = webhookResultIsError ? "HTTP \(result.statusCode)" : "Success: HTTP \(result.statusCode)"
@@ -643,7 +678,7 @@ struct ContentView: View {
         } catch {
             webhookResultIsError = true
             webhookResultMessage = "Error: \(error.localizedDescription)"
-            print("[Webhook] error: \(error.localizedDescription)")
+            Self.logger.error("Webhook POST error: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -659,7 +694,7 @@ struct ContentView: View {
             || result.message.hasPrefix("Apple Health data is locked")
     }
 
-    private func notionWebhookRawCharacterCount(from json: String) -> Int? {
+    private static func extractNotionWebhookRawCharacterCount(from json: String) -> Int? {
         guard
             let data = json.data(using: .utf8),
             let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -684,17 +719,20 @@ struct ContentView: View {
         return webhookRaw.count
     }
 
-
     private func byteCountText(_ json: String) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(json.utf8.count), countStyle: .file)
     }
 
     private func currentFileDateString() -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.timeZone = .current
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: Date())
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let components = calendar.dateComponents([.year, .month, .day], from: .now)
+        return String(
+            format: "%04d-%02d-%02d",
+            components.year ?? 1970,
+            components.month ?? 1,
+            components.day ?? 1
+        )
     }
 
     private func summaryRow(_ title: String, _ value: String) -> some View {
@@ -711,24 +749,12 @@ struct ContentView: View {
     ContentView()
 }
 
-struct JSONExportDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.json] }
+nonisolated struct JSONExportFile: Transferable, Sendable {
+    let text: String
 
-    var text: String
-
-    init(text: String = "") {
-        self.text = text
-    }
-
-    init(configuration: ReadConfiguration) throws {
-        guard let data = configuration.file.regularFileContents else {
-            text = ""
-            return
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .json) { file in
+            Data(file.text.utf8)
         }
-        text = String(data: data, encoding: .utf8) ?? ""
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: Data(text.utf8))
     }
 }

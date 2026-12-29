@@ -10,7 +10,7 @@
 import Foundation
 import HealthKit
 
-public struct RawSleepSample: Identifiable {
+public nonisolated struct RawSleepSample: Identifiable, Sendable {
     public let id: String
     public let uuid: String
     public let startDate: Date
@@ -23,13 +23,14 @@ public struct RawSleepSample: Identifiable {
     public let deviceName: String?
 }
 
-public struct SleepSourceSummary {
+public nonisolated struct SleepSourceSummary: Identifiable, Sendable {
+    public var id: String { "\(sourceBundleIdentifier)|\(sourceName)" }
     public let sourceName: String
     public let sourceBundleIdentifier: String
     public let sampleCount: Int
 }
 
-public struct SleepDebugSummary {
+public nonisolated struct SleepDebugSummary: Sendable {
     public var sampleCount: Int
     public var earliestStartDate: Date?
     public var latestEndDate: Date?
@@ -43,33 +44,22 @@ public struct SleepDebugSummary {
     }
 }
 
-public enum SleepValueNameMapper {
+public nonisolated enum SleepValueNameMapper {
     /// Returns a human-readable name for a given raw HKCategoryValueSleepAnalysis value.
     public static func name(for rawValue: Int) -> String {
-        if #available(iOS 16.0, watchOS 9.0, *) {
-            if let v = HKCategoryValueSleepAnalysis(rawValue: rawValue) {
-                switch v {
-                case .inBed: return "inBed"
-                case .asleep: return "asleep"
-                case .asleepUnspecified: return "asleepUnspecified"
-                case .asleepCore: return "asleepCore"
-                case .asleepDeep: return "asleepDeep"
-                case .asleepREM: return "asleepREM"
-                case .awake: return "awake"
-                @unknown default:
-                    return "unknown(\(rawValue))"
-                }
-            } else {
-                return "unknown(\(rawValue))"
-            }
-        } else {
-            // Fallback for older OS versions with fewer cases
-            switch rawValue {
-            case 0: return "inBed"
-            case 1: return "asleep"
-            case 2: return "awake"
-            default: return "unknown(\(rawValue))"
-            }
+        guard let value = HKCategoryValueSleepAnalysis(rawValue: rawValue) else {
+            return "unknown(\(rawValue))"
+        }
+
+        switch value {
+        case .inBed: return "inBed"
+        case .asleepUnspecified: return "asleepUnspecified"
+        case .asleepCore: return "asleepCore"
+        case .asleepDeep: return "asleepDeep"
+        case .asleepREM: return "asleepREM"
+        case .awake: return "awake"
+        @unknown default:
+            return "unknown(\(rawValue))"
         }
     }
 }

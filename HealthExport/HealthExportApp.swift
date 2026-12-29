@@ -1,6 +1,7 @@
 import AppIntents
 import Foundation
 import HealthKit
+import OSLog
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -15,10 +16,10 @@ struct HealthExportApp: App {
     }
 }
 
-struct ExportUnsentSleepToMakeIntent: AppIntent {
-    static var title: LocalizedStringResource = "Export Weekly Sleep to Make"
-    static var description = IntentDescription("Sends the latest 7 completed sleep nights to Make, excluding records already sent.")
-    static var openAppWhenRun: Bool = true
+nonisolated struct ExportUnsentSleepToMakeIntent: AppIntent {
+    static let title: LocalizedStringResource = "Export Weekly Sleep to Make"
+    static let description = IntentDescription("Sends the latest 7 completed sleep nights to Make, excluding records already sent.")
+    static let supportedModes: IntentModes = .foreground(.immediate)
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
@@ -27,7 +28,7 @@ struct ExportUnsentSleepToMakeIntent: AppIntent {
     }
 }
 
-struct HealthExportShortcuts: AppShortcutsProvider {
+nonisolated struct HealthExportShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
             intent: ExportUnsentSleepToMakeIntent(),
@@ -41,7 +42,7 @@ struct HealthExportShortcuts: AppShortcutsProvider {
     }
 }
 
-struct WeeklySleepExportResult {
+nonisolated struct WeeklySleepExportResult: Sendable {
     let message: String
     let didPost: Bool
     let recordsSent: Int
@@ -62,6 +63,10 @@ enum WeeklySleepExportService {
 
     private static let queryRangeDays = 8
     private static var exportInProgress = false
+    private static let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "com.podillya.HealthExport",
+        category: "WeeklyExport"
+    )
 
     static var isExportInProgress: Bool {
         exportInProgress
@@ -84,19 +89,19 @@ enum WeeklySleepExportService {
 
     static func run(trigger: Trigger) async -> WeeklySleepExportResult {
         guard exportInProgress == false else {
-            print("[WeeklyExport] skipped: export already in progress")
+            logger.info("Skipped: export already in progress")
             return .busy
         }
 
         exportInProgress = true
         defer { exportInProgress = false }
 
-        print("[WeeklyExport] App Intent started: \(trigger.rawValue)")
-        print("[WeeklyExport] protected data available: \(isProtectedDataAvailable())")
+        let protectedDataAvailable = isProtectedDataAvailable()
+        logger.info("Weekly export started: \(trigger.rawValue, privacy: .public), protectedDataAvailable=\(protectedDataAvailable)")
 
         let webhookURL = HealthExportSettings.storedWebhookURL()
         guard WebhookClient.isValidWebhookURL(webhookURL) else {
-            print("[WeeklyExport] missing webhook URL")
+            logger.warning("Missing or invalid webhook URL")
             return WeeklySleepExportResult(
                 message: "Make webhook URL is not configured. Open Health Export and set the webhook URL.",
                 didPost: false,
@@ -105,8 +110,8 @@ enum WeeklySleepExportService {
         }
 
         do {
-            let status = try await healthAuthorizationRequestStatus()
-            print("[WeeklyExport] HealthKit authorization state: \(statusLogValue(status))")
+            let status = try await HealthKitManager.sleepAuthorizationRequestStatus()
+            logger.info("HealthKit authorization state: \(statusLogValue(status), privacy: .public)")
             if status == .shouldRequest {
                 return WeeklySleepExportResult(
                     message: "Health access is not authorized. Open Health Export and grant Health access.",
@@ -115,7 +120,7 @@ enum WeeklySleepExportService {
                 )
             }
         } catch {
-            print("[WeeklyExport] HealthKit authorization state error: \(HealthKitManager.errorDetails(error))")
+            logger.error("HealthKit authorization state error: \(HealthKitManager.errorDetails(error), privacy: .public)")
             return WeeklySleepExportResult(
                 message: "Health access is not authorized. Open Health Export and grant Health access.",
                 didPost: false,
@@ -123,7 +128,7 @@ enum WeeklySleepExportService {
             )
         }
 
-        guard isProtectedDataAvailable() else {
+        guard protectedDataAvailable else {
             markPendingWeeklySleepExport()
             return WeeklySleepExportResult(
                 message: "Apple Health data is locked. Unlock your iPhone to complete the weekly sleep export.",
@@ -141,11 +146,11 @@ enum WeeklySleepExportService {
             )
         }
 
-        print("[WeeklyExport] HealthKit query started")
+        logger.info("HealthKit query started")
         let (samples, _) = await healthKitManager.loadSleepSamples(rangeDays: queryRangeDays)
         if let error = healthKitManager.lastError {
-            print("[WeeklyExport] HealthKit query failed: \(HealthKitManager.errorDetails(error))")
-            if isProtectedDataError(error) {
+            logger.error("HealthKit query failed: \(HealthKitManager.errorDetails(error), privacy: .public)")
+            if HealthKitManager.isProtectedDataError(error) {
                 markPendingWeeklySleepExport()
                 return WeeklySleepExportResult(
                     message: "Apple Health data is locked. Unlock your iPhone to complete the weekly sleep export.",
@@ -167,16 +172,16 @@ enum WeeklySleepExportService {
             includeRawSamples: false
         )
         let completedNightCount = WebhookPayloadProcessor.completedNightCount(in: payload)
-        print("[WeeklyExport] completed nights found: \(completedNightCount)")
+        logger.info("Completed nights found: \(completedNightCount)")
 
         do {
             let sentImportKeys = SentImportKeyStore.load()
-            print("[WeeklyExport] sent import keys count: \(sentImportKeys.count)")
+            logger.info("Sent import keys count: \(sentImportKeys.count)")
             let filteredPayload = try WebhookPayloadProcessor.weeklyPayload(
                 from: payload,
                 sentImportKeys: sentImportKeys
             )
-            print("[WeeklyExport] unsent records found: \(filteredPayload.stats.unsent)")
+            logger.info("Unsent records found: \(filteredPayload.stats.unsent)")
 
             guard filteredPayload.stats.unsent > 0 else {
                 clearPendingWeeklySleepExport()
@@ -188,7 +193,7 @@ enum WeeklySleepExportService {
             }
 
             let result = try await WebhookClient.postJSON(webhookURL: webhookURL, json: filteredPayload.json)
-            print("[WeeklyExport] POST HTTP status: \(result.statusCode)")
+            logger.info("POST HTTP status: \(result.statusCode)")
             guard (200..<300).contains(result.statusCode) else {
                 return WeeklySleepExportResult(
                     message: "POST failed. HTTP status: \(result.statusCode).",
@@ -198,7 +203,7 @@ enum WeeklySleepExportService {
             }
 
             let updatedKeys = SentImportKeyStore.add(filteredPayload.stats.unsentImportKeys)
-            print("[WeeklyExport] sent import keys count: \(updatedKeys.count)")
+            logger.info("Updated sent import keys count: \(updatedKeys.count)")
             clearPendingWeeklySleepExport()
             return WeeklySleepExportResult(
                 message: "Weekly sleep export sent. Records: \(filteredPayload.stats.unsent).",
@@ -206,7 +211,7 @@ enum WeeklySleepExportService {
                 recordsSent: filteredPayload.stats.unsent
             )
         } catch {
-            print("[WeeklyExport] export error: \(error.localizedDescription)")
+            logger.error("Export error: \(error.localizedDescription, privacy: .public)")
             return WeeklySleepExportResult(
                 message: "POST failed. \(error.localizedDescription)",
                 didPost: false,
@@ -221,33 +226,12 @@ enum WeeklySleepExportService {
 
     private static func markPendingWeeklySleepExport() {
         UserDefaults.standard.set(true, forKey: HealthExportSettings.pendingWeeklySleepExportKey)
-        print("[WeeklyExport] pending weekly export set: true")
+        logger.info("Pending weekly export set: true")
     }
 
     private static func clearPendingWeeklySleepExport() {
         UserDefaults.standard.set(false, forKey: HealthExportSettings.pendingWeeklySleepExportKey)
-        print("[WeeklyExport] pending weekly export cleared")
-    }
-
-    private static func healthAuthorizationRequestStatus() async throws -> HKAuthorizationRequestStatus {
-        guard HKHealthStore.isHealthDataAvailable() else {
-            throw HealthExportShortcutError.healthKitUnavailable
-        }
-        guard let sleepType = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) else {
-            throw HealthExportShortcutError.healthKit("Sleep Analysis type is unavailable.")
-        }
-
-        let status = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<HKAuthorizationRequestStatus, Error>) in
-            HKHealthStore().getRequestStatusForAuthorization(toShare: [], read: [sleepType]) { status, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume(returning: status)
-                }
-            }
-        }
-
-        return status
+        logger.info("Pending weekly export cleared")
     }
 
     private static func statusLogValue(_ status: HKAuthorizationRequestStatus) -> String {
@@ -270,39 +254,15 @@ enum WeeklySleepExportService {
         return true
         #endif
     }
-
-    private static func isProtectedDataError(_ error: Error) -> Bool {
-        let nsError = error as NSError
-        let description = nsError.localizedDescription.lowercased()
-        return description.contains("protected")
-            || description.contains("locked")
-            || description.contains("inaccessible")
-            || description.contains("database")
-    }
 }
 
-enum HealthExportShortcutError: LocalizedError {
-    case missingWebhookURL
+nonisolated enum HealthExportShortcutError: LocalizedError {
     case healthKitUnavailable
-    case healthPermissionMissing
-    case noSleepSamplesOrPermission
-    case healthKit(String)
-    case webhookStatus(Int)
 
     var errorDescription: String? {
         switch self {
-        case .missingWebhookURL:
-            return "Enter a valid Make webhook URL in Health Export first."
         case .healthKitUnavailable:
             return "Health data is unavailable on this device."
-        case .healthPermissionMissing:
-            return "Health access has not been granted. Open Health Export and request Health access first."
-        case .noSleepSamplesOrPermission:
-            return "No sleep samples were loaded. Open Health Export and confirm Health access is authorized."
-        case .healthKit(let message):
-            return message
-        case .webhookStatus(let statusCode):
-            return "Make webhook returned HTTP \(statusCode). No import keys were marked as sent."
         }
     }
 }

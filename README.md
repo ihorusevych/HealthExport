@@ -33,8 +33,8 @@ The Make webhook URL and sent import history are stored locally on the device. I
 
 ## Requirements
 
-- Xcode
-- iPhone with Apple Health sleep data
+- Xcode 26.2 or later (Xcode 27.x recommended for iOS 27 SDK features)
+- iPhone running iOS 26.2 or later (tested for iOS 26 & iOS 27) with Apple Health sleep data
 - Apple Developer signing configured for the app target
 - HealthKit capability enabled
 - `NSHealthShareUsageDescription` set for the app target
@@ -51,6 +51,7 @@ The app is designed for real-device testing because HealthKit sleep data is not 
 6. Build and run on your iPhone.
 7. Open the app and tap `Load Sleep Data`.
 8. Grant Health access when iOS asks.
+   - On **iOS 27+**, HealthKit displays a second screen asking whether to share **Past 30 Days and Future Data** or **All Recorded Data and Future Data**. Choose **All Recorded Data and Future Data** if you want full sleep history; if you choose limited 30-day access, the app detects the boundary (when built with Xcode 27 / iOS 27 SDK) and shows a notice in the Health Access panel.
 
 ## Make.com Webhook
 
@@ -133,6 +134,7 @@ Each `notion_records` item includes fields such as:
 - `SleepModels.swift` - sleep export model types and HealthKit stage mapping.
 - `IntervalMerge.swift` - interval deduplication helpers.
 - `WebhookClient.swift` - webhook POST client and payload filtering helpers.
+- `PrivacyInfo.xcprivacy` - Apple Privacy Manifest declaring `UserDefaults` required-reason API usage (`CA92.1`).
 
 ## Notes
 

@@ -7,7 +7,7 @@
 
 import Foundation
 
-func mergeIntervals(_ intervals: [DateInterval]) -> [DateInterval] {
+nonisolated func mergeIntervals(_ intervals: [DateInterval]) -> [DateInterval] {
     guard intervals.isEmpty == false else { return [] }
 
     let sorted = intervals.sorted { lhs, rhs in
@@ -16,6 +16,7 @@ func mergeIntervals(_ intervals: [DateInterval]) -> [DateInterval] {
     }
 
     var merged: [DateInterval] = []
+    merged.reserveCapacity(sorted.count)
     for interval in sorted {
         guard let last = merged.last else {
             merged.append(interval)
@@ -33,7 +34,7 @@ func mergeIntervals(_ intervals: [DateInterval]) -> [DateInterval] {
     return merged
 }
 
-func totalSeconds(_ intervals: [DateInterval]) -> TimeInterval {
+nonisolated func totalSeconds(_ intervals: [DateInterval]) -> TimeInterval {
     intervals.reduce(0) { total, interval in
         total + interval.duration
     }

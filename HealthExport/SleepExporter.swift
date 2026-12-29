@@ -8,8 +8,14 @@
 //
 
 import Foundation
+import OSLog
 
-enum SleepExporter {
+nonisolated enum SleepExporter {
+    private static let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "com.podillya.HealthExport",
+        category: "Export"
+    )
+
     private enum StageKey: String, CaseIterable {
         case asleepCore
         case asleepDeep
@@ -277,7 +283,7 @@ enum SleepExporter {
         let notion_records: [NotionRecord]
     }
 
-    struct LatestNightSummary {
+    struct LatestNightSummary: Sendable {
         let sleepDay: String
         let rawSleepSeconds: Int
         let rawSleepDuration: String
@@ -350,7 +356,7 @@ enum SleepExporter {
             }
             return json
         } catch {
-            print("[Export] JSON encoding error: \(error)")
+            logger.error("JSON encoding error: \(error.localizedDescription, privacy: .public)")
             return "{}"
         }
     }
@@ -421,19 +427,7 @@ enum SleepExporter {
             let data = try encoder.encode(value)
             return String(data: data, encoding: .utf8) ?? "{}"
         } catch {
-            print("[Export] \(errorLabel) encoding error: \(error)")
-            return "{}"
-        }
-    }
-
-    private nonisolated static func compactJSONString<Value: Encodable>(_ value: Value, errorLabel: String) -> String {
-        let encoder = JSONEncoder()
-
-        do {
-            let data = try encoder.encode(value)
-            return String(data: data, encoding: .utf8) ?? "{}"
-        } catch {
-            print("[Export] \(errorLabel) encoding error: \(error)")
+            logger.error("\(errorLabel, privacy: .public) encoding error: \(error.localizedDescription, privacy: .public)")
             return "{}"
         }
     }
@@ -765,7 +759,7 @@ enum SleepExporter {
         )
     }
 
-    private nonisolated static func makeCompactNight(from night: NightOut) -> CompactNightOut {
+    private static func makeCompactNight(from night: NightOut) -> CompactNightOut {
         CompactNightOut(
             sleep_day: night.sleep_day,
             window_start: night.window_start,
@@ -802,7 +796,7 @@ enum SleepExporter {
         )
     }
 
-    private nonisolated static func makeNotionRecord(
+    private static func makeNotionRecord(
         from night: NightOut,
         generatedAt: String,
         settings: Settings,
@@ -851,7 +845,7 @@ enum SleepExporter {
         )
     }
 
-    private nonisolated static func makeNotionWebhookRaw(from night: NightOut) -> String {
+    private static func makeNotionWebhookRaw(from night: NightOut) -> String {
         let primarySource = night.sources_summary.first
         let raw: [String: Any] = [
             "sleep_day": night.sleep_day,
@@ -872,24 +866,24 @@ enum SleepExporter {
             let json = String(data: data, encoding: .utf8) ?? "{}"
             return safelyTruncatedNotionWebhookRaw(json)
         } catch {
-            print("[Export] Notion webhook raw JSON encoding error: \(error)")
+            logger.error("Notion webhook raw JSON encoding error: \(error.localizedDescription, privacy: .public)")
             return "{}"
         }
     }
 
-    private nonisolated static func stageSeconds(deduped: Int, raw: Int) -> Int {
+    private static func stageSeconds(deduped: Int, raw: Int) -> Int {
         deduped > 0 ? deduped : raw
     }
 
-    private nonisolated static func diagnosticsFlagsString(_ flags: [String]) -> String {
+    private static func diagnosticsFlagsString(_ flags: [String]) -> String {
         flags.isEmpty ? "none" : flags.joined(separator: ", ")
     }
 
-    private nonisolated static func diagnosticsNotesString(_ notes: [String]) -> String {
+    private static func diagnosticsNotesString(_ notes: [String]) -> String {
         notes.isEmpty ? "" : notes.joined(separator: ", ")
     }
 
-    private nonisolated static func safelyTruncatedNotionWebhookRaw(_ value: String) -> String {
+    private static func safelyTruncatedNotionWebhookRaw(_ value: String) -> String {
         let maxCharacterCount = 1_800
         let truncationMarker = "...TRUNCATED"
         guard value.count > maxCharacterCount else {
@@ -935,14 +929,9 @@ enum SleepExporter {
     }
 
     private static func logExportSummary(nights: [NightOut]) {
-        print("[Export] nights: \(nights.count)")
+        logger.debug("Exported nights: \(nights.count)")
         guard let latestNight = nights.last else { return }
-        print("[Export] latest night sleep_day: \(latestNight.sleep_day)")
-        print("[Export] latest raw_sleep_seconds: \(latestNight.totals.raw_sleep_seconds)")
-        print("[Export] latest deduped_sleep_seconds: \(latestNight.deduped_totals.deduped_sleep_seconds)")
-        print("[Export] latest raw_total_seconds: \(latestNight.totals.raw_total_seconds)")
-        print("[Export] latest sleep_window_seconds: \(latestNight.totals.sleep_window_seconds)")
-        print("[Export] latest diagnostics_flags: \(latestNight.diagnostics_flags)")
+        logger.debug("Latest night sleep_day=\(latestNight.sleep_day, privacy: .private) rawSleep=\(latestNight.totals.raw_sleep_seconds) dedupedSleep=\(latestNight.deduped_totals.deduped_sleep_seconds) rawTotal=\(latestNight.totals.raw_total_seconds) sleepWindow=\(latestNight.totals.sleep_window_seconds) flags=\(latestNight.diagnostics_flags.joined(separator: ","), privacy: .private)")
     }
 
     private static func rawSampleOut(from sample: RawSleepSample, isoFormatter: ISO8601DateFormatter) -> RawSampleOut {

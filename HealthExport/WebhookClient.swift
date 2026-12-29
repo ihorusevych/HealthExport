@@ -7,12 +7,12 @@
 
 import Foundation
 
-enum HealthExportSettings {
-    nonisolated static let makeWebhookURLKey = "makeWebhookURL"
-    nonisolated static let defaultMakeWebhookURL = "https://hook.eu1.make.com/cvz9g7s91b2aul8ov0a1ycmpgyg09tdz"
-    nonisolated static let sentImportKeysKey = "sent_sleep_import_keys"
-    nonisolated static let respectSentImportGuardKey = "respectSentImportGuard"
-    nonisolated static let pendingWeeklySleepExportKey = "pendingWeeklySleepExport"
+nonisolated enum HealthExportSettings {
+    static let makeWebhookURLKey = "makeWebhookURL"
+    static let defaultMakeWebhookURL = "https://hook.eu1.make.com/cvz9g7s91b2aul8ov0a1ycmpgyg09tdz"
+    static let sentImportKeysKey = "sent_sleep_import_keys"
+    static let respectSentImportGuardKey = "respectSentImportGuard"
+    static let pendingWeeklySleepExportKey = "pendingWeeklySleepExport"
 
     static func storedWebhookURL(defaults: UserDefaults = .standard) -> String {
         if defaults.object(forKey: makeWebhookURLKey) == nil {
@@ -22,13 +22,13 @@ enum HealthExportSettings {
     }
 }
 
-struct WebhookPostResult {
+nonisolated struct WebhookPostResult: Sendable {
     let statusCode: Int
     let responseBody: String
 }
 
-enum WebhookClient {
-    nonisolated static func postJSON(webhookURL: String, json: String) async throws -> WebhookPostResult {
+nonisolated enum WebhookClient {
+    static func postJSON(webhookURL: String, json: String) async throws -> WebhookPostResult {
         let trimmedURL = webhookURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isValidWebhookURL(trimmedURL), let url = URL(string: trimmedURL) else {
             throw URLError(.badURL)
@@ -36,7 +36,9 @@ enum WebhookClient {
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
+        request.timeoutInterval = 30
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.httpBody = Data(json.utf8)
 
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -48,7 +50,7 @@ enum WebhookClient {
         return WebhookPostResult(statusCode: httpResponse.statusCode, responseBody: body)
     }
 
-    nonisolated static func isValidWebhookURL(_ value: String) -> Bool {
+    static func isValidWebhookURL(_ value: String) -> Bool {
         let trimmedValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard
             let components = URLComponents(string: trimmedValue),
@@ -62,24 +64,24 @@ enum WebhookClient {
     }
 }
 
-enum SentImportKeyStore {
-    nonisolated static func load(defaults: UserDefaults = .standard) -> Set<String> {
+nonisolated enum SentImportKeyStore {
+    static func load(defaults: UserDefaults = .standard) -> Set<String> {
         keys(from: defaults.string(forKey: HealthExportSettings.sentImportKeysKey) ?? "")
     }
 
-    nonisolated static func save(_ keys: Set<String>, defaults: UserDefaults = .standard) {
+    static func save(_ keys: Set<String>, defaults: UserDefaults = .standard) {
         defaults.set(encoded(keys), forKey: HealthExportSettings.sentImportKeysKey)
     }
 
     @discardableResult
-    nonisolated static func add(_ keys: [String], defaults: UserDefaults = .standard) -> Set<String> {
+    static func add(_ keys: [String], defaults: UserDefaults = .standard) -> Set<String> {
         var storedKeys = load(defaults: defaults)
         storedKeys.formUnion(keys.filter { $0.isEmpty == false })
         save(storedKeys, defaults: defaults)
         return storedKeys
     }
 
-    nonisolated static func keys(from storageValue: String) -> Set<String> {
+    static func keys(from storageValue: String) -> Set<String> {
         guard storageValue.isEmpty == false else { return [] }
         if
             let data = storageValue.data(using: .utf8),
@@ -90,7 +92,7 @@ enum SentImportKeyStore {
         return Set(storageValue.split(whereSeparator: { $0 == "\n" || $0 == "," }).map(String.init))
     }
 
-    nonisolated static func encoded(_ keys: Set<String>) -> String {
+    static func encoded(_ keys: Set<String>) -> String {
         let sortedKeys = keys.sorted()
         guard let data = try? JSONEncoder().encode(sortedKeys) else {
             return sortedKeys.joined(separator: "\n")
@@ -99,14 +101,14 @@ enum SentImportKeyStore {
     }
 }
 
-struct WebhookRecordStats {
+nonisolated struct WebhookRecordStats: Sendable {
     let generated: Int
     let unsent: Int
     let skipped: Int
     let unsentImportKeys: [String]
     let generatedImportKeys: [String]
 
-    nonisolated static let empty = WebhookRecordStats(
+    static let empty = WebhookRecordStats(
         generated: 0,
         unsent: 0,
         skipped: 0,
@@ -115,29 +117,29 @@ struct WebhookRecordStats {
     )
 }
 
-struct FilteredWebhookPayload {
+nonisolated struct FilteredWebhookPayload: Sendable {
     let json: String
     let stats: WebhookRecordStats
 }
 
-enum WebhookPayloadProcessor {
-    nonisolated static let weeklyCompletedNightCount = 7
+nonisolated enum WebhookPayloadProcessor {
+    static let weeklyCompletedNightCount = 7
 
-    nonisolated static func recordStats(in json: String, sentImportKeys: Set<String>) -> WebhookRecordStats {
+    static func recordStats(in json: String, sentImportKeys: Set<String>) -> WebhookRecordStats {
         guard let records = notionRecords(from: json) else {
             return .empty
         }
         return recordStats(records: records, sentImportKeys: sentImportKeys)
     }
 
-    nonisolated static func importKeys(in json: String) -> [String] {
+    static func importKeys(in json: String) -> [String] {
         guard let records = notionRecords(from: json) else {
             return []
         }
         return sortedRecords(records).compactMap { $0["import_key"] as? String }.filter { $0.isEmpty == false }
     }
 
-    nonisolated static func filteredPayload(from json: String, sentImportKeys: Set<String>) throws -> FilteredWebhookPayload {
+    static func filteredPayload(from json: String, sentImportKeys: Set<String>) throws -> FilteredWebhookPayload {
         guard
             var root = rootObject(from: json),
             let records = root["notion_records"] as? [[String: Any]]
@@ -176,7 +178,7 @@ enum WebhookPayloadProcessor {
         )
     }
 
-    nonisolated static func weeklyPayload(
+    static func weeklyPayload(
         from json: String,
         now: Date = Date(),
         sentImportKeys: Set<String>
@@ -231,7 +233,7 @@ enum WebhookPayloadProcessor {
         )
     }
 
-    nonisolated static func completedNightCount(in json: String, now: Date = Date()) -> Int {
+    static func completedNightCount(in json: String, now: Date = Date()) -> Int {
         guard
             let root = rootObject(from: json),
             let nights = root["nights"] as? [[String: Any]]
@@ -241,7 +243,7 @@ enum WebhookPayloadProcessor {
         return completedNights(from: nights, now: now).count
     }
 
-    private nonisolated static func rootObject(from json: String) -> [String: Any]? {
+    private static func rootObject(from json: String) -> [String: Any]? {
         guard
             let data = json.data(using: .utf8),
             let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -251,21 +253,21 @@ enum WebhookPayloadProcessor {
         return root
     }
 
-    private nonisolated static func notionRecords(from json: String) -> [[String: Any]]? {
+    private static func notionRecords(from json: String) -> [[String: Any]]? {
         rootObject(from: json)?["notion_records"] as? [[String: Any]]
     }
 
-    private nonisolated static func sortedRecords(_ records: [[String: Any]]) -> [[String: Any]] {
+    private static func sortedRecords(_ records: [[String: Any]]) -> [[String: Any]] {
         records.sorted { lhs, rhs in
             (lhs["sleep_day"] as? String ?? "") < (rhs["sleep_day"] as? String ?? "")
         }
     }
 
-    private nonisolated static func sortedRecordsBySleepDay(_ records: [[String: Any]]) -> [[String: Any]] {
+    private static func sortedRecordsBySleepDay(_ records: [[String: Any]]) -> [[String: Any]] {
         sortedRecords(records)
     }
 
-    private nonisolated static func completedNights(from nights: [[String: Any]], now: Date) -> [[String: Any]] {
+    private static func completedNights(from nights: [[String: Any]], now: Date) -> [[String: Any]] {
         let isoFormatter = ISO8601DateFormatter()
         isoFormatter.formatOptions = [.withInternetDateTime]
 
@@ -284,18 +286,18 @@ enum WebhookPayloadProcessor {
         }
     }
 
-    private nonisolated static func dedupedSleepSeconds(from night: [String: Any]) -> Int {
+    private static func dedupedSleepSeconds(from night: [String: Any]) -> Int {
         guard let dedupedTotals = night["deduped_totals"] as? [String: Any] else {
             return 0
         }
         return intValue(dedupedTotals["deduped_sleep_seconds"])
     }
 
-    private nonisolated static func durationRaw(from record: [String: Any]) -> Int {
+    private static func durationRaw(from record: [String: Any]) -> Int {
         intValue(record["duration_raw"])
     }
 
-    private nonisolated static func intValue(_ value: Any?) -> Int {
+    private static func intValue(_ value: Any?) -> Int {
         if let intValue = value as? Int { return intValue }
         if let doubleValue = value as? Double { return Int(doubleValue) }
         if let numberValue = value as? NSNumber { return numberValue.intValue }
@@ -303,7 +305,7 @@ enum WebhookPayloadProcessor {
         return 0
     }
 
-    private nonisolated static func recordStats(records: [[String: Any]], sentImportKeys: Set<String>) -> WebhookRecordStats {
+    private static func recordStats(records: [[String: Any]], sentImportKeys: Set<String>) -> WebhookRecordStats {
         let sortedRecords = sortedRecords(records)
         let generatedImportKeys = sortedRecords.compactMap { $0["import_key"] as? String }.filter { $0.isEmpty == false }
         let unsentImportKeys = generatedImportKeys.filter { sentImportKeys.contains($0) == false }
@@ -317,7 +319,7 @@ enum WebhookPayloadProcessor {
         )
     }
 
-    private nonisolated static func notionPayload(from record: [String: Any], existing: [String: Any]?) -> [String: Any] {
+    private static func notionPayload(from record: [String: Any], existing: [String: Any]?) -> [String: Any] {
         var payload = existing ?? [:]
         payload["entry"] = record["entry"] ?? ""
         payload["source"] = record["source"] ?? "Apple Health"
@@ -336,7 +338,7 @@ enum WebhookPayloadProcessor {
         return payload
     }
 
-    private nonisolated static func recordNotes(from record: [String: Any]) -> String {
+    private static func recordNotes(from record: [String: Any]) -> String {
         let totalSleep = record["total_sleep_hhmm"] as? String ?? "0:00"
         let duration = record["duration_raw"] as? Int ?? 0
         let awake = record["awake_seconds"] as? Int ?? 0
