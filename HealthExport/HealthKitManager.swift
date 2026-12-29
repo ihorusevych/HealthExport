@@ -28,14 +28,14 @@ final class HealthKitManager {
     static let sharedStore: HKHealthStore? = HKHealthStore.isHealthDataAvailable() ? HKHealthStore() : nil
 
     private static let sleepType = HKCategoryType(.sleepAnalysis)
-    private static let logger = Logger(
+    static let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "com.podillya.HealthExport",
         category: "HealthKit"
     )
 
-    private let healthStore: HKHealthStore?
+    let healthStore: HKHealthStore?
 
-    /// Observable state reflected in the UI.
+    /// Observable state reflected in the Sleep UI.
     var authorizationState: AuthorizationState = .notRequested
     /// On iOS 27+, populated when the user granted time-limited read access (e.g., "Past 30 Days and Future Data").
     /// Nil indicates either full history access, denied access, or an earlier OS version.
@@ -43,15 +43,23 @@ final class HealthKitManager {
     var lastErrorMessage: String? = nil
     var lastError: Error? = nil
 
+    /// Observable state reflected in the Workouts UI.
+    var workoutAuthorizationState: AuthorizationState = .notRequested
+    /// On iOS 27+, populated when the user granted time-limited read access for workouts.
+    var workoutEarliestAuthorizedSampleDate: Date? = nil
+    var workoutLastErrorMessage: String? = nil
+    var workoutLastError: Error? = nil
+
     init(healthStore: HKHealthStore? = HealthKitManager.sharedStore) {
         self.healthStore = healthStore
         // If Health data isn't available on this device (e.g., some iPad models or simulators), mark as unavailable.
         if healthStore == nil {
             authorizationState = .unavailable
+            workoutAuthorizationState = .unavailable
         }
     }
 
-    private func hasRequiredUsageDescription() -> Bool {
+    func hasRequiredUsageDescription() -> Bool {
         // HealthKit requires NSHealthShareUsageDescription to be present in the app target's Info.plist
         // when requesting READ access to Health data. If it's missing, calling requestAuthorization will crash.
         if let value = Bundle.main.object(forInfoDictionaryKey: "NSHealthShareUsageDescription") as? String {

@@ -14,8 +14,23 @@ import UniformTypeIdentifiers
 import UIKit
 #endif
 
-/// Minimal UI for requesting HealthKit access to sleep data only.
+/// Root navigation hosting the Sleep and Workouts export workflows in a native TabView.
 struct ContentView: View {
+    var body: some View {
+        TabView {
+            Tab("Sleep", systemImage: "moon.stars.fill") {
+                SleepExportView()
+            }
+
+            Tab("Workouts", systemImage: "figure.run") {
+                WorkoutsView()
+            }
+        }
+    }
+}
+
+/// UI for requesting HealthKit access to sleep data, inspecting sleep nights, and exporting to Make.com or JSON files.
+struct SleepExportView: View {
     private static let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "com.podillya.HealthExport",
         category: "Webhook"
@@ -66,7 +81,7 @@ struct ContentView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .background(Color(.systemGroupedBackground))
-            .navigationTitle("Health Export")
+            .navigationTitle("Sleep Export")
             .navigationBarTitleDisplayMode(.inline)
             .task {
                 await healthKitManager.refreshAuthorizationStatus()
@@ -127,13 +142,16 @@ struct ContentView: View {
     }
 
     private var statusPanel: some View {
-        panel {
+        ExportPanelCard {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Health Access")
                             .font(.headline)
-                        statusBadge
+                        StatusBadge(
+                            state: healthKitManager.authorizationState,
+                            accessibilityID: "authorizationStatusText"
+                        )
                     }
 
                     Spacer()
@@ -166,20 +184,40 @@ struct ContentView: View {
     }
 
     private var latestNightPanel: some View {
-        panel {
+        ExportPanelCard {
             VStack(alignment: .leading, spacing: 12) {
-                sectionTitle("Latest Night", systemImage: "moon.zzz")
+                SectionHeader(title: "Latest Night", systemImage: "moon.zzz", tint: .indigo)
 
                 if let latestNightSummary {
                     Text(latestNightSummary.sleepDay)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
 
-                    LazyVGrid(columns: metricColumns, spacing: 8) {
-                        metricTile("Deduped sleep", latestNightSummary.dedupedSleepDuration, systemImage: "checkmark.circle")
-                        metricTile("Raw sleep", latestNightSummary.rawSleepDuration, systemImage: "waveform.path.ecg")
-                        metricTile("Awake", latestNightSummary.awakeDuration, systemImage: "eye")
-                        metricTile("Efficiency", String(format: "%.1f%%", latestNightSummary.sleepEfficiencyPercent), systemImage: "speedometer")
+                    LazyVGrid(columns: ExportFormatting.twoColumnMetricGrid, spacing: 8) {
+                        MetricTile(
+                            title: "Deduped sleep",
+                            value: latestNightSummary.dedupedSleepDuration,
+                            systemImage: "checkmark.circle",
+                            iconTint: .indigo
+                        )
+                        MetricTile(
+                            title: "Raw sleep",
+                            value: latestNightSummary.rawSleepDuration,
+                            systemImage: "waveform.path.ecg",
+                            iconTint: .indigo
+                        )
+                        MetricTile(
+                            title: "Awake",
+                            value: latestNightSummary.awakeDuration,
+                            systemImage: "eye",
+                            iconTint: .indigo
+                        )
+                        MetricTile(
+                            title: "Efficiency",
+                            value: String(format: "%.1f%%", latestNightSummary.sleepEfficiencyPercent),
+                            systemImage: "speedometer",
+                            iconTint: .indigo
+                        )
                     }
 
                     if latestNightSummary.diagnosticsFlags.isEmpty == false {
@@ -196,9 +234,9 @@ struct ContentView: View {
 
                 DisclosureGroup(isExpanded: $isSourceDetailsExpanded) {
                     VStack(alignment: .leading, spacing: 8) {
-                        summaryRow("Sample count", "\(debugSummary.sampleCount)")
-                        summaryRow("Earliest start", debugSummary.earliestStartDate?.formatted(date: .abbreviated, time: .shortened) ?? "-")
-                        summaryRow("Latest end", debugSummary.latestEndDate?.formatted(date: .abbreviated, time: .shortened) ?? "-")
+                        SummaryRow(title: "Sample count", value: "\(debugSummary.sampleCount)")
+                        SummaryRow(title: "Earliest start", value: debugSummary.earliestStartDate?.formatted(date: .abbreviated, time: .shortened) ?? "-")
+                        SummaryRow(title: "Latest end", value: debugSummary.latestEndDate?.formatted(date: .abbreviated, time: .shortened) ?? "-")
 
                         if debugSummary.sources.isEmpty {
                             Text("No sources")
@@ -232,10 +270,10 @@ struct ContentView: View {
     }
 
     private var webhookPanel: some View {
-        panel {
+        ExportPanelCard {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline) {
-                    sectionTitle("Export", systemImage: "square.and.arrow.up")
+                    SectionHeader(title: "Export", systemImage: "square.and.arrow.up", tint: .indigo)
                     Spacer()
                     Button {
                         regenerateJSON()
@@ -264,11 +302,11 @@ struct ContentView: View {
                     .disabled(jsonPreview.isEmpty)
                 }
 
-                LazyVGrid(columns: metricColumns, spacing: 8) {
-                    metricTile("Generated", "\(recordStats.generated)", systemImage: "tray.full")
-                    metricTile("Unsent", "\(recordStats.unsent)", systemImage: "paperplane")
-                    metricTile("Skipped", "\(respectSentImportGuard ? recordStats.skipped : 0)", systemImage: "checkmark.seal")
-                    metricTile("Payload", webhookPayloadSizeKilobytesText, systemImage: "shippingbox")
+                LazyVGrid(columns: ExportFormatting.twoColumnMetricGrid, spacing: 8) {
+                    MetricTile(title: "Generated", value: "\(recordStats.generated)", systemImage: "tray.full", iconTint: .indigo)
+                    MetricTile(title: "Unsent", value: "\(recordStats.unsent)", systemImage: "paperplane", iconTint: .indigo)
+                    MetricTile(title: "Skipped", value: "\(respectSentImportGuard ? recordStats.skipped : 0)", systemImage: "checkmark.seal", iconTint: .indigo)
+                    MetricTile(title: "Payload", value: webhookPayloadSizeKilobytesText, systemImage: "shippingbox", iconTint: .indigo)
                 }
 
                 Text(webhookPayloadLabel)
@@ -284,6 +322,7 @@ struct ContentView: View {
 
                 Toggle("Respect sent/imported guard", isOn: $respectSentImportGuard)
                     .toggleStyle(.switch)
+                    .tint(.indigo)
 
                 Button {
                     Task { await postJSONToWebhook() }
@@ -300,28 +339,15 @@ struct ContentView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
+                .tint(.indigo)
                 .disabled(canPostJSONToWebhook == false)
 
                 if let webhookResultMessage {
-                    Text(webhookResultMessage)
-                        .font(.caption)
-                        .foregroundStyle(webhookResultIsError ? .red : .green)
-                        .textSelection(.enabled)
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background((webhookResultIsError ? Color.red : Color.green).opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    FeedbackBanner(message: webhookResultMessage, isError: webhookResultIsError)
                 }
 
                 if let fileExportResultMessage {
-                    Text(fileExportResultMessage)
-                        .font(.caption)
-                        .foregroundStyle(fileExportResultIsError ? .red : .green)
-                        .textSelection(.enabled)
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background((fileExportResultIsError ? Color.red : Color.green).opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    FeedbackBanner(message: fileExportResultMessage, isError: fileExportResultIsError)
                 }
 
                 Divider()
@@ -330,10 +356,11 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Toggle("Include raw samples in webhook payload", isOn: $includeRawSamplesInWebhookPayload)
                             .toggleStyle(.switch)
+                            .tint(.indigo)
 
-                        summaryRow("JSON preview size", byteCountText(jsonPreview))
-                        summaryRow("Webhook payload size", webhookPayloadSizeKilobytesText)
-                        summaryRow("Notion Webhook Raw size", notionWebhookRawSizeValueText)
+                        SummaryRow(title: "JSON preview size", value: ExportFormatting.byteCountText(jsonPreview))
+                        SummaryRow(title: "Webhook payload size", value: webhookPayloadSizeKilobytesText)
+                        SummaryRow(title: "Notion Webhook Raw size", value: notionWebhookRawSizeValueText)
 
                         Button("Reset sent import history", role: .destructive) {
                             showResetSentHistoryConfirmation = true
@@ -350,12 +377,12 @@ struct ContentView: View {
     }
 
     private var debugPanel: some View {
-        panel {
+        ExportPanelCard {
             VStack(alignment: .leading, spacing: 12) {
-                sectionTitle("Debug Previews", systemImage: "curlybraces")
+                SectionHeader(title: "Debug Previews", systemImage: "curlybraces", tint: .indigo)
 
                 DisclosureGroup(isExpanded: $isJSONPreviewExpanded) {
-                    jsonBox(jsonPreview.isEmpty ? "(No JSON yet)" : jsonPreview)
+                    JSONPreviewBox(text: jsonPreview.isEmpty ? "(No JSON yet)" : jsonPreview)
                         .padding(.top, 8)
                 } label: {
                     Label("Full JSON Preview", systemImage: "doc.text.magnifyingglass")
@@ -363,7 +390,7 @@ struct ContentView: View {
                 }
 
                 DisclosureGroup(isExpanded: $isWebhookPreviewExpanded) {
-                    jsonBox(webhookPayloadJSON.isEmpty ? "(No webhook payload yet)" : webhookPayloadJSON)
+                    JSONPreviewBox(text: webhookPayloadJSON.isEmpty ? "(No webhook payload yet)" : webhookPayloadJSON)
                         .padding(.top, 8)
                 } label: {
                     Label("Webhook Payload Preview", systemImage: "network")
@@ -374,11 +401,11 @@ struct ContentView: View {
     }
 
     private var setupPanel: some View {
-        panel {
+        ExportPanelCard {
             DisclosureGroup(isExpanded: $isSetupChecklistExpanded) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("- In Signing & Capabilities, add the HealthKit capability.")
-                    Text("- In Info.plist, set NSHealthShareUsageDescription = \"This app reads sleep data from Apple Health to export it for my personal Health OS.\"")
+                    Text("- In Info.plist, set NSHealthShareUsageDescription = \"This app reads sleep, workout, heart rate, and fitness data from Apple Health to export it for my personal Health OS.\"")
                     Text("- NSHealthUpdateUsageDescription is not required because the app does not write health data.")
                     Text("- On iOS 27+, Health asks whether to share the Past 30 Days or All Recorded Data. Choose All Recorded Data if you want full history.")
                 }
@@ -401,65 +428,11 @@ struct ContentView: View {
         }
         .buttonStyle(.borderedProminent)
         .controlSize(.large)
+        .tint(.indigo)
         .disabled(healthKitManager.authorizationState == .unavailable || isLoading)
     }
 
-    private var statusBadge: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(colorForStatus)
-                .frame(width: 8, height: 8)
-            Text(statusText.capitalized)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(colorForStatus)
-                .accessibilityIdentifier("authorizationStatusText")
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(colorForStatus.opacity(0.12))
-        .clipShape(Capsule())
-    }
-
     // MARK: - Helpers
-
-    private var metricColumns: [GridItem] {
-        [
-            GridItem(.flexible(), spacing: 8),
-            GridItem(.flexible(), spacing: 8)
-        ]
-    }
-
-    private func panel<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        content()
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.secondarySystemGroupedBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private func sectionTitle(_ title: String, systemImage: String) -> some View {
-        Label(title, systemImage: systemImage)
-            .font(.headline)
-    }
-
-    private func metricTile(_ title: String, _ value: String, systemImage: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(title, systemImage: systemImage)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-
-            Text(value)
-                .font(.headline.monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, minHeight: 72, alignment: .leading)
-        .background(Color(.tertiarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
 
     private func emptyState(_ text: String) -> some View {
         Text(text)
@@ -467,37 +440,6 @@ struct ContentView: View {
             .foregroundStyle(.secondary)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func jsonBox(_ text: String) -> some View {
-        ScrollView {
-            Text(text)
-                .font(.system(.caption, design: .monospaced))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
-                .padding(10)
-        }
-        .frame(height: 220)
-        .background(Color(.tertiarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
-
-    private var statusText: String {
-        switch healthKitManager.authorizationState {
-        case .notRequested: return "not requested"
-        case .authorized: return "authorized"
-        case .denied: return "denied"
-        case .unavailable: return "unavailable"
-        }
-    }
-
-    private var colorForStatus: Color {
-        switch healthKitManager.authorizationState {
-        case .authorized: return .green
-        case .denied: return .red
-        case .unavailable: return .orange
-        case .notRequested: return .secondary
-        }
     }
 
     private var canPostJSONToWebhook: Bool {
@@ -520,8 +462,7 @@ struct ContentView: View {
     }
 
     private var webhookPayloadSizeKilobytesText: String {
-        let kilobytes = Double(webhookPayloadJSON.utf8.count) / 1024
-        return String(format: "%.1f KB", kilobytes)
+        ExportFormatting.kilobytesText(webhookPayloadJSON)
     }
 
     private var sentImportKeys: Set<String> {
@@ -529,7 +470,7 @@ struct ContentView: View {
     }
 
     private var jsonExportFilename: String {
-        let day = latestNightSummary?.sleepDay ?? currentFileDateString()
+        let day = latestNightSummary?.sleepDay ?? ExportFormatting.currentFileDateString()
         return "health-export-\(day).json"
     }
 
@@ -718,43 +659,8 @@ struct ContentView: View {
         }
         return webhookRaw.count
     }
-
-    private func byteCountText(_ json: String) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(json.utf8.count), countStyle: .file)
-    }
-
-    private func currentFileDateString() -> String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
-        let components = calendar.dateComponents([.year, .month, .day], from: .now)
-        return String(
-            format: "%04d-%02d-%02d",
-            components.year ?? 1970,
-            components.month ?? 1,
-            components.day ?? 1
-        )
-    }
-
-    private func summaryRow(_ title: String, _ value: String) -> some View {
-        HStack {
-            Text("\(title):")
-            Spacer()
-            Text(value)
-                .foregroundStyle(.secondary)
-        }
-    }
 }
 
 #Preview {
     ContentView()
-}
-
-nonisolated struct JSONExportFile: Transferable, Sendable {
-    let text: String
-
-    static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(exportedContentType: .json) { file in
-            Data(file.text.utf8)
-        }
-    }
 }
