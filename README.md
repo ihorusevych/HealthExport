@@ -1,11 +1,12 @@
 # Health Export
 
-Health Export is a small iOS SwiftUI app for reading Apple Health sleep data and exporting it in formats that are easy to inspect, save, and send to Make.com or Notion.
+Health Export is a small iOS SwiftUI app for reading Apple Health **sleep** and **workout / cardio** data and exporting it in deterministic JSON formats that are easy to inspect, save, analyze, and (for sleep) send to Make.com or Notion.
 
-The app is intentionally narrow: it reads sleep analysis data, groups samples into sleep nights, calculates raw and deduped sleep totals, and prepares JSON payloads. It does not write Health data.
+The app is read-only and never writes data back to Apple Health.
 
 ## Features
 
+### Sleep Export
 - Read Apple Health sleep analysis samples from a real iPhone.
 - Load sleep data for 1, 7, 14, or 30 days.
 - Group sleep into local noon-to-noon sleep windows.
@@ -18,16 +19,28 @@ The app is intentionally narrow: it reads sleep analysis data, groups samples in
 - Track sent `import_key` values locally to avoid duplicate Notion rows.
 - Provide a Shortcuts App Intent named `Export Weekly Sleep to Make`.
 
+### Workout & Cardio Export
+- Read all `HKWorkout` sessions over the last `N` days (`7d`, `14d`, `30d`, `90d`, or custom `1...365` days).
+- Export structured `workouts_cardio` v1.0 JSON via iOS Files (`health-workouts-YYYY-MM-DD-Nd.json`) or clipboard (no webhook/Make.com upload).
+- Capture cardio metrics, running/cycling dynamics, weather/elevation metadata, sub-activities, workout events, 1-minute heart rate recovery, and iOS 18+ workout effort scores.
+- Include iOS 27+ native `HKWorkoutZoneGroup` heart rate zones with automatic interval-weighted Karvonen HRR / `%MaxHR` fallback on iOS 26.2 (excluding pause intervals).
+- Export time-aligned heart rate, speed, and power series (`Include HR/speed/power time-series` toggle, default on).
+- Export VO2 max samples, low cardio fitness events, and daily readiness baselines (resting HR, HRV SDNN, respiratory rate, SpO2, exercise minutes, body mass), with an `Include Apple VO2 Max` toggle for blind AI estimation.
+- Optional GPS route export (`Include GPS route points` toggle, default off).
+- Compute derived cardio metrics: pace (`sec/km` and `m:ss/km`), Edwards TRIMP, efficiency factor, polarized zone distribution, and aerobic decoupling %.
+
 ## Privacy
 
-Health Export only asks for read access to Apple Health sleep analysis.
+Health Export only asks for read access to Apple Health data (sleep analysis on the **Sleep** tab; workouts, heart rate, VO2 max, and fitness context on the **Workouts** tab).
 
-Uploads never happen from normal app launch. Data is sent only when:
+Uploads never happen from normal app launch. Data is sent externally only on the **Sleep** tab when:
 
 - you tap `POST JSON to Webhook`, or
 - a Shortcuts automation runs the weekly export intent.
 
-Raw samples are not included in webhook payloads by default. The app has a manual toggle for sending full debug JSON when needed.
+Workout exports are strictly local (iOS Files save or clipboard copy) and never sent to any webhook.
+
+Raw sleep samples are not included in webhook payloads by default. The app has a manual toggle for sending full debug JSON when needed.
 
 The Make webhook URL and sent import history are stored locally on the device. If this repository is public, avoid committing private webhook URLs or rotate the webhook after sharing code.
 
@@ -128,11 +141,16 @@ Each `notion_records` item includes fields such as:
 ## Project Structure
 
 - `HealthExportApp.swift` - app entry point and Shortcuts App Intent.
-- `ContentView.swift` - SwiftUI interface for loading, previewing, saving, and posting data.
+- `ContentView.swift` - root two-tab `TabView` (`Sleep` & `Workouts`) and `SleepExportView`.
+- `WorkoutsView.swift` - SwiftUI interface for loading workouts, inspecting cardio & HR zone summaries, and exporting `workouts_cardio` JSON.
+- `SharedComponents.swift` - shared cards, metric tiles, status badges, JSON preview box, formatting helpers, and `JSONExportFile`.
 - `HealthKitManager.swift` - read-only HealthKit authorization and sleep sample loading.
+- `HealthKitManager+Workouts.swift` - read-only HealthKit authorization and queries for workouts, iOS 27+ native zones, time-series, effort scores, VO2 max, readiness context, and optional GPS routes.
 - `SleepExporter.swift` - sleep-night grouping, calculations, diagnostics, and JSON generation.
 - `SleepModels.swift` - sleep export model types and HealthKit stage mapping.
-- `IntervalMerge.swift` - interval deduplication helpers.
+- `WorkoutExporter.swift` - `workouts_cardio` JSON export, interval-weighted HR zone fallback, derived cardio metrics, and daily readiness aggregation.
+- `WorkoutModels.swift` - workout/cardio models, `HKWorkoutActivityType` mappers, UI summaries, and JSON schema output structs.
+- `IntervalMerge.swift` - interval deduplication helpers (used by both sleep totals and workout pause exclusion).
 - `WebhookClient.swift` - webhook POST client and payload filtering helpers.
 - `PrivacyInfo.xcprivacy` - Apple Privacy Manifest declaring `UserDefaults` required-reason API usage (`CA92.1`).
 
